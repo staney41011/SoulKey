@@ -109,9 +109,9 @@ function doPost(e) {
         if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02"].indexOf(nativeSheetsAction)<0)
           return json_({ok:false,stage:"native_sheets",reason:"invalid_action"});
         if(nativeSheetsAction==="status"){
-          const tasks=readTasks_().filter(function(t){
-            return Number(t.period)>=262 && Number(t.period)<=262;
-          });
+            const eligible=readTasks_().filter(function(t){return Number(t.period)>=262;});
+            const newest=Math.max.apply(null,eligible.map(function(t){return Number(t.period);}));
+            const tasks=eligible.filter(function(t){return Number(t.period)===newest;});
           const sources=soulkeyNextSources_();
           const diagnostic=tasks.map(function(t){
             let id="",segments=0,error="";
@@ -124,7 +124,9 @@ function doPost(e) {
               }
             }catch(ex){error=String(ex&&ex.message||ex).slice(0,140);}
             return {task:t.id,en_status:t.en,drive_final:!!id,
-              segments:segments,in_native_sources:sources.some(function(x){
+                segments:segments,share_ready:skShareModern_(t.id)?skShareRead_(t.id).total_files:null,
+                share_required:soulkeyNextSelectedCodes_(t.id,"audio").length,
+                in_native_sources:sources.some(function(x){
                 return x.task===t.id;
               }),error:error};
           });

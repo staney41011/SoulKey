@@ -133,11 +133,13 @@ function skPlaybackEnsure_(lesson,lang,sourceReceipt,requested,taskMeta){
          owned.tier===tier && owned.source_mp3_id===source.getId() &&
          exists.getName()===oldReceipt.dest_filename &&
          exists.getParents().hasNext() &&
-         exists.getParents().next().getId()===languageFolder.getId())
+         exists.getParents().next().getId()===languageFolder.getId() &&
+         Number(exists.getSize())===Number(source.getSize())){
         oldReceipt.last_verified_at=soulkeyNextNow_();
         skPlaybackReceiptSave_(lesson,lang,oldReceipt);
         return {ok:true,created:false,dest_mp3_id:exists.getId(),
           name:exists.getName(),status:"copied",idempotent:true};
+      }
     }catch(e){Logger.log("[PLAYBACK] receipt needs recheck: "+String(e).slice(0,100));}
   }
   // Recovery from a crash after makeCopy / before receipt write.
@@ -183,7 +185,8 @@ function skPlaybackEnsure_(lesson,lang,sourceReceipt,requested,taskMeta){
     matchingCopy.setDescription(skPlaybackMarker_(marker));
     created=true;
   }
-  if(!skPlaybackFileValid_(matchingCopy))
+  if(!skPlaybackFileValid_(matchingCopy) ||
+     Number(matchingCopy.getSize())!==Number(source.getSize()))
     throw new Error("playback_copied_mp3_invalid");
   // Keep prior automated copies as historical versions, never touch manual.
   // We only rename after the new MP3 has been copied and validated.

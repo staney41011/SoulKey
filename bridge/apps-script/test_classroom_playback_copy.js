@@ -89,6 +89,14 @@ assert.equal(initial.file.folder.name,"original lesson folder");
 const still=ctx.skPlaybackEnsure_(lesson,"en",initial.receipt,initial.requested,task);
 assert(still.ok && !still.created && still.idempotent);
 assert.equal(copyCount,1,"same source cannot produce duplicate");
+const oldKey=lesson.folder.name+"|sheets.native_playback.en.json";
+const oldProof=receipts.get(oldKey);
+const oldSize=preview.size;
+preview.size=oldSize-1;
+assert.throws(()=>ctx.skPlaybackEnsure_(lesson,"en",initial.receipt,initial.requested,task),
+  /playback_copied_mp3_invalid/);
+preview.size=oldSize;
+
 const revised=makeReceipt("en","b".repeat(64),"done");
 o=ctx.skPlaybackEnsure_(lesson,"en",revised.receipt,revised.requested,task);
 assert(o.ok && o.created);

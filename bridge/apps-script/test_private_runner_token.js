@@ -56,3 +56,7 @@ assert.equal(ctx.skAudioLatestRunFailed_(lesson,"en",requested,receipt,
              [{...run}, {...run,status:"in_progress",created_at:"2026-11-15T04:00:04Z"}]),false);
 assert(audio.includes("/runs?event=workflow_dispatch&per_page=100"));
 console.log("PASS: private TTS token isolation and retry only latest terminal failed run");
+
+assert.equal(ctx.skAudioHasActiveRun_(lesson,"en",requested,[{...run,status:"in_progress"}]),true);
+assert.equal(ctx.skAudioHasActiveRun_(lesson,"en",requested,[run]),false);
+assert.equal(ctx.skAudioHasActiveRun_(lesson,"en",requested,[{...run,status:"queued",display_title:"SoulKey TTS P261-L02-es-f801a505"}]),false);

@@ -117,9 +117,15 @@ function skAudioCanonicalFile_(folder,name,blob,description){
   const existing=folder.getFilesByName(name);
   if(existing.hasNext()){
     const file=existing.next();
-    const old=String(file.getDescription()||"");
-    if(old!==description)
+    if(existing.hasNext())throw new Error("duplicate_audio_revision_filename");
+    // A manually transferred MP3 can be reused only after exact byte
+    // verification against the authenticated, checksum-checked release.
+    // Never overwrite a different or ambiguous file.
+    const bytes=blob.getBytes();
+    if(file.isTrashed() || Number(file.getSize())!==bytes.length ||
+       skAudioDigestBytes_(file.getBlob().getBytes())!==skAudioDigestBytes_(bytes))
       throw new Error("refusing_to_overwrite_existing_audio_revision");
+    if(String(file.getDescription()||"")!==description)file.setDescription(description);
     return file;
   }
   const file=folder.createFile(blob.setName(name));
@@ -197,9 +203,13 @@ function skAudioPayload_(lesson,lang,terms){
     draftId=draft.id;
     const enBy={};
     lesson.segments.forEach(function(s){enBy[String(s.id)]=s;});
+    const seen={};
     if(draft.draft.segments.some(function(s){
-      const en=enBy[String(s.id)];
-      return !en || en.source_hash!==s.source_hash ||
+      const key=String(s.id),en=enBy[key];
+      const duplicate=!!seen[key];seen[key]=true;
+      return duplicate || !en || en.source_hash!==s.source_hash ||
+        !Number.isFinite(Number(s.start)) || !Number.isFinite(Number(s.end)) ||
+        Number(s.end)<=Number(s.start) ||
         Math.abs(Number(s.start)-en.start)>.06 ||
         Math.abs(Number(s.end)-en.end)>.06 ||
         !String(s.text||"").trim();
@@ -254,15 +264,18 @@ function skAudioSaveSource_(lesson,lang,requested){
     segments:requested.payload.segments
   },null,2);
   const file=files.hasNext()?files.next():null;
+  // Text may be unchanged while QA status transitions from pending to approved.
+  // Include semantic review scope in the write marker; legacy markers migrate.
+  const marker=requested.tag+"|"+requested.review;
   if(file){
-    if(String(file.getDescription()||"")!==requested.tag){
+    if(String(file.getDescription()||"")!==marker){
       file.setContent(text);
-      file.setDescription(requested.tag);
+      file.setDescription(marker);
     }
     return file;
   }
   const created=lesson.folder.createFile(name,text,MimeType.PLAIN_TEXT);
-  created.setDescription(requested.tag);
+  created.setDescription(marker);
   return created;
 }
 // Only expose a current, approved manuscript paired to the exact TTS input.
@@ -462,6 +475,13 @@ function skAudioLatestRunFailed_(lesson,lang,requested,receipt,runs){
       .indexOf(String(latest.conclusion||""))>=0;
 }
 
+function skAudioHasActiveRun_(lesson,lang,requested,runs){
+  const label="SoulKey TTS "+lesson.task+"-"+lang+"-"+requested.sha.slice(0,8);
+  return (runs||[]).some(function(r){
+    return r.display_title===label && r.status!=="completed";
+  });
+}
+
 function soulkeyNextAudioTick(focusTask,focusLanguage){
   const invocationMode=typeof focusTask==="string"?"manual":"scheduled";
   focusTask=soulkeyNextNormalizeTask_(focusTask);
@@ -497,13 +517,27 @@ function soulkeyNextAudioTick(focusTask,focusLanguage){
     readTasks_().forEach(function(row){byTask[row.id]=row;});
     let dispatched=0,playbackAttempts=0,periodicPlaybackChecks=0;
     let privateRuns=null;
-    for(let i=0;i<sources.length;i++){
-      const lesson=sources[i];
-      for(let j=0;j<SK_AUDIO_LANGUAGES.length;j++){
-        const lang=SK_AUDIO_LANGUAGES[j];
-        if(focusLanguage && lang!==focusLanguage)continue;
-        if(soulkeyNextSelectedCodes_(lesson.task,"audio")
-           .indexOf(lang)<0)continue;
+    const started=Date.now();
+    const props=PropertiesService.getScriptProperties();
+    const cursorKey="SOULKEY_NEXT_AUDIO_LAST_LANE";
+    let lanes=[];
+    sources.forEach(function(lesson){
+      const selected=soulkeyNextSelectedCodes_(lesson.task,"audio");
+      SK_AUDIO_LANGUAGES.forEach(function(lang){
+        if((!focusLanguage||lang===focusLanguage)&&selected.indexOf(lang)>=0)
+          lanes.push({lesson:lesson,lang:lang,key:lesson.task+"/"+lang});
+      });
+    });
+    if(!focusTask&&!focusLanguage&&lanes.length){
+      const previous=String(props.getProperty(cursorKey)||"");
+      const next=lanes.findIndex(function(x){return x.key===previous;})+1;
+      lanes=lanes.slice(next).concat(lanes.slice(0,next));
+    }
+    for(let i=0;i<lanes.length;i++){
+        if(i>0 && Date.now()-started>90000)
+          return {ok:true,queued:dispatched,imported:0,reason:"audio_budget_yield"};
+        const lesson=lanes[i].lesson,lang=lanes[i].lang;
+        if(!focusTask&&!focusLanguage)props.setProperty(cursorKey,lanes[i].key);
         let requested;
         const shareEpoch=skShareModern_(lesson.task)?skShareEpoch_(lesson.task,lang):"";
         try{
@@ -580,9 +614,10 @@ function soulkeyNextAudioTick(focusTask,focusLanguage){
                 (skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang)) || !same ||
                 !Number.isFinite(verifiedAt) ||
                 Date.now()-verifiedAt>24*60*60*1000;
-              if(due && (!same || periodicPlaybackChecks<1)){
+              const missingIndex=skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang);
+              if(due && (!same || missingIndex || periodicPlaybackChecks<1)){
                 playbackAttempts++;
-                if(same)periodicPlaybackChecks++;
+                if(same&&!missingIndex)periodicPlaybackChecks++;
                 try{
                   const copy=skPlaybackEnsure_(lesson,lang,receipt,requested,
                     byTask[lesson.task]);
@@ -650,7 +685,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage){
                  }catch(e){
                    Logger.log("[NEXT-AUDIO] private run status deferred: "+
                      String(e&&e.message||e).slice(0,130));
-                   privateRuns=[];
+                   return {ok:false,reason:"private_run_status_unavailable",task:lesson.task,lang:lang};
                  }
                }
                if(!skAudioLatestRunFailed_(lesson,lang,requested,receipt,
@@ -658,7 +693,27 @@ function soulkeyNextAudioTick(focusTask,focusLanguage){
                Logger.log("[NEXT-AUDIO] private TTS failed; safe immediate retry "+
                  lesson.task+"/"+lang+" attempt="+(attempts+1));
              }
-           }          // Drive checkpoint is written ONLY on successful dispatch.
+           }
+          // Always check active runs, including when a receipt is missing or old.
+          // A failed status read is not evidence that a run does not exist.
+          if(privateRuns===null){
+            try{
+              const response=skAudioGithubJson_(
+                "/actions/workflows/"+SK_AUDIO_WORKFLOW+
+                "/runs?event=workflow_dispatch&per_page=100","get");
+              if(!response||!Array.isArray(response.workflow_runs))
+                throw new Error("private_run_list_unavailable");
+              privateRuns=response.workflow_runs;
+            }catch(e){
+              return {ok:false,reason:"private_run_status_unavailable",task:lesson.task,lang:lang};
+            }
+          }
+          if(skAudioHasActiveRun_(lesson,lang,requested,privateRuns)){
+            if(focusTask&&focusLanguage)return {ok:true,queued:0,imported:0,
+              task:lesson.task,lang:lang,reason:"existing_run_active"};
+            continue;
+          }
+          // Drive checkpoint is written ONLY on successful dispatch.
           const response=skAudioGithub_("/actions/workflows/"+
             SK_AUDIO_WORKFLOW+"/dispatches","post",{
               ref:"main",inputs:{
@@ -688,7 +743,6 @@ function soulkeyNextAudioTick(focusTask,focusLanguage){
           if(focusTask&&focusLanguage)return {ok:false,task:lesson.task,lang:lang,reason:reason};
           continue;
         }
-      }
     }
     return {ok:true,queued:dispatched,imported:0,
       reason:"ready_or_jobs_in_progress"};

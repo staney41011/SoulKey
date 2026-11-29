@@ -41,12 +41,17 @@ function skNQDraft_(lesson,lang){
 function skNQRisks_(lesson,draft,lang,terms){
   const source={};
   lesson.segments.forEach(function(s){source[String(s.id)]=s;});
+  const counts={};
+  draft.segments.forEach(function(s){const key=String(s.id);counts[key]=(counts[key]||0)+1;});
   const audits=draft.segments.map(function(seg){
     const en=source[String(seg.id)],text=String(seg.text||"").trim();
     const hard=[],risks=[];
     if(!en||seg.source_hash!==en.source_hash)hard.push("english_revision");
-    if(en&&(Math.abs(Number(seg.start)-en.start)>.06||
-       Math.abs(Number(seg.end)-en.end)>.06))hard.push("timing_changed");
+    if(counts[String(seg.id)]!==1)hard.push("duplicate_segment_id");
+    if(!Number.isFinite(Number(seg.start))||!Number.isFinite(Number(seg.end))||
+       Number(seg.end)<=Number(seg.start)||
+       (en&&(Math.abs(Number(seg.start)-en.start)>.06||
+       Math.abs(Number(seg.end)-en.end)>.06)))hard.push("timing_changed");
     if(!text)hard.push("translation_empty");
     const enText=en?en.text:"";
     const n1=(enText.match(/[0-9]+(?:[.,][0-9]+)*/g)||[]).sort();
@@ -72,11 +77,12 @@ function skNQRisks_(lesson,draft,lang,terms){
       glossary:hits.map(function(t){return {term:t.english,
         target:t.target[lang],locked:t.locked};}),selected_for_ai:false};
   });
+  // Utilities.computeDigest is an Apps Script service call. Hash once per
+  // segment, not twice for every sort comparator invocation.
   const ranked=audits.filter(function(a){return !a.hard_errors.length;})
-    .sort(function(a,b){
-      return soulkeyNextSha_(lesson.task+"|"+lang+"|"+a.id)
-        .localeCompare(soulkeyNextSha_(lesson.task+"|"+lang+"|"+b.id));
-    });
+    .map(function(a){return {audit:a,rank:soulkeyNextSha_(lesson.task+"|"+lang+"|"+a.id)};})
+    .sort(function(a,b){return a.rank.localeCompare(b.rank);})
+    .map(function(x){return x.audit;});
   const selected={};
   audits.filter(function(a){return a.risk_flags.length;})
     .forEach(function(a){selected[a.id]=true;});
@@ -338,11 +344,16 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang){
       const current=lanes.filter(function(x){return Number(x.lesson.period)===newest;});
       const older=lanes.filter(function(x){return Number(x.lesson.period)!==newest;});
       const previous=String(props.getProperty(cursorKey)||"");
-      const n=current.findIndex(function(x){return x.key===previous;})+1;
-      lanes=current.slice(n).concat(current.slice(0,n),older);
+      const ordered=current.concat(older);
+      const n=ordered.findIndex(function(x){return x.key===previous;})+1;
+      lanes=ordered.slice(n).concat(ordered.slice(0,n));
     }
+    const scanStarted=Date.now();
     for(let i=0;i<lanes.length;i++){
+        if(i>0&&Date.now()-scanStarted>60000)
+          return {ok:true,reviewed:0,reason:"qa_scan_budget_yield"};
         const lesson=lanes[i].lesson,lang=lanes[i].lang;
+        if(!focusTask&&!focusLang)props.setProperty(cursorKey,lanes[i].key);
         let draft;
         try{draft=skNQDraft_(lesson,lang);}catch(e){
           Logger.log("[NEXT-QA] "+lesson.task+" "+lang+": "+e);
