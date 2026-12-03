@@ -2,7 +2,7 @@ const assert=require("node:assert/strict"),fs=require("fs"),vm=require("vm"),pat
 const app=fs.readFileSync(path.resolve(__dirname,"../app-20260923-48.js"),"utf8");
 const start=app.indexOf("async function openEnglishReview(taskId)");
 const end=app.indexOf("  const shareState=",start);
-const ctx={bridgeAuthenticated:true,englishReviewOwner:"P263-L01",selectedTaskId:"P263-L02",currentEnglishReview:[{en:"old lesson"}],englishReviewDirtyIds:new Set(),englishDraftSavePendingId:null,tasks:[],alert(){},setDashboardBridgeState(){},showView(){}};
+const ctx={bridgeAuthenticated:true,englishReviewOwner:"P263-L01",selectedTaskId:"P263-L02",currentEnglishReview:[{en:"old lesson"}],englishReviewDirtyIds:new Set(),englishDraftSavePendingId:null,englishDraftSaveQueuedIds:new Set(),englishFinalizePendingTaskId:"",tasks:[],alert(){},setDashboardBridgeState(){},showView(){}};
 vm.createContext(ctx);vm.runInContext(app.slice(start,end)+"}",ctx);
 (async()=>{
 await ctx.openEnglishReview("P263-L02");

@@ -222,6 +222,7 @@ let englishDraftSavedSnapshot = null;
 const ENGLISH_DRIVE_ACK_PREFIX="soulkey_en_drive_ack:";
 const ENGLISH_UNCONFIRMED_BACKUP_PREFIX="soulkey_en_unsaved_backup:";
 let englishFinalizePendingTaskId = "";
+let englishFinalizeSubmittedSegments = null;
 let englishFinalizePriorFinishedAt = "";
 let englishFinalizeWatchdog = null;
 // A confirmed Drive acknowledgement applies to its own task only.
@@ -3759,10 +3760,25 @@ async function openEnglishReview(taskId){
     return;
   }
   if(englishReviewOwner && englishReviewOwner!==String(taskId) &&
-     (englishDraftSavePendingId!==null||englishReviewDirtyIds.size)){
-    alert("這堂課仍有未確認的英文修改，請先完成確認或複製備份再切換課程。");
-    return;
+     (englishDraftSavePendingId!==null||englishReviewDirtyIds.size||
+      englishDraftSaveQueuedIds.size||englishFinalizePendingTaskId===englishReviewOwner)){
+    const owner=englishReviewOwner;
+    // Never discard or transfer another lesson's edits on navigation.
+    // Reopen the actual owner with its in-memory editor intact.
+    if(englishDraftSavePendingId!==null||englishFinalizePendingTaskId===owner){
+      alert(owner+" 的英文仍在等待中央儲存確認，已返回原課程。");
+      return openEnglishReview(owner);
+    }
+    if(!confirm(owner+" 有尚未儲存的英文修改。\n\n確定：放棄這些未儲存修改，切換到 "+taskId+"。\n取消：返回 "+owner+" 繼續確認。\n已寫入 Google Drive 的內容不會刪除。")){
+      return openEnglishReview(owner);
+    }
+    englishDraftSaveQueuedIds.clear();
+    englishReviewDirtyIds.clear();
   }
+  const resumeEditor=englishReviewOwner===String(taskId) &&
+    currentEnglishReview.length>0 &&
+    (englishReviewDirtyIds.size||englishDraftSavePendingId!==null||
+     englishDraftSaveQueuedIds.size||englishFinalizePendingTaskId===String(taskId));
   if(englishReviewOwner!==String(taskId)){
     currentEnglishReview=[];
     englishReviewDirtyIds.clear();
@@ -3789,6 +3805,14 @@ async function openEnglishReview(taskId){
     '<small>'+escapeHtml(task.url)+'</small>';
 
   const list=document.getElementById("en-review-list");
+  if(resumeEditor){
+    showView("en-review");
+    renderEnglishReview(currentEnglishReview);
+    if(shareState)shareState.textContent="已回到 "+taskId+" 原有編輯內容；請確認尚未儲存的段落。";
+    if(englishDraftSavePendingId===null && !englishDraftSaveQueuedIds.size &&
+       englishFinalizePendingTaskId!==String(taskId))requestReviewData(taskId,"en",0);
+    return;
+  }
   list.innerHTML='<div class="empty">正在讀取英文定稿快取…</div>';
   showView("en-review");
 
@@ -3832,7 +3856,8 @@ async function openEnglishReview(taskId){
       const items=englishReviewItemsFromGithub(payload,kind==="en");
       if(items.length && items.some(x=>String(x.en||"").trim())){
         if(selectedTaskId!==taskId) return;
-        if(englishDraftSavePendingId!==null || englishDraftSaveQueuedIds.size>0){
+        if(englishDraftSavePendingId!==null || englishDraftSaveQueuedIds.size>0 ||
+           englishReviewDirtyIds.size || englishFinalizePendingTaskId===String(taskId)){
           if(shareState) shareState.textContent=
             "英文確認正在儲存；已略過較舊的 GitHub 快取畫面";
           return;
@@ -4074,7 +4099,7 @@ function englishDraftQueueCount(){
   return englishDraftSavePendingIds.size+englishDraftSaveQueuedIds.size;
 }
 function finishEnglishReviewDraftSave(data){
-  const currentId=String(selectedTaskId||"");
+  const currentId=String(englishReviewOwner||"");
   if(currentId!==String(data.task_id||"") ||
      englishDraftSavePendingId===null ||
      !englishDraftSaveRequestId ||
@@ -4120,9 +4145,20 @@ function finishEnglishReviewDraftSave(data){
     if(state) state.textContent="本批儲存失敗："+String(data.message||data.error||"未知錯誤")+
       "。英文文字仍保留在本頁，請按「重試確認」。";
   }
-  if(englishDraftSaveQueuedIds.size){
+  if(data.ok && bridgeAuthenticated && String(selectedTaskId||"")===currentId &&
+     englishDraftSaveQueuedIds.size){
     const next=englishDraftSaveQueuedIds.values().next().value;
-    window.setTimeout(()=>saveEnglishReviewDraft(next),0);
+    window.setTimeout(()=>{
+      if(bridgeAuthenticated && String(selectedTaskId||"")===currentId &&
+         englishReviewOwner===currentId)saveEnglishReviewDraft(next);
+      else if(englishReviewOwner===currentId){
+        englishDraftSaveQueuedIds.forEach(id=>markEnglishConfirmResult(id,false,"重試確認"));
+        englishDraftSaveQueuedIds.clear();
+      }
+    },0);
+  }else if(englishDraftSaveQueuedIds.size){
+    englishDraftSaveQueuedIds.forEach(id=>markEnglishConfirmResult(id,false,"重試確認"));
+    englishDraftSaveQueuedIds.clear();
   }
 }
 function saveEnglishReviewDraft(confirmedId){
@@ -4188,7 +4224,7 @@ function saveEnglishReviewDraft(confirmedId){
     // The request might still be committed; the receipt probe decides.
   });
   const probe=()=>{
-    if(selectedTaskId===currentId &&
+    if(englishReviewOwner===String(currentId) &&
        englishDraftSaveRequestId===requestId)
       jsonpBridgeRequest({
         action:"review_en_draft_status",task_id:currentId,
@@ -4201,7 +4237,7 @@ function saveEnglishReviewDraft(confirmedId){
   window.clearTimeout(englishDraftSaveWatchdog);
   englishDraftSaveWatchdog=window.setTimeout(()=>{
     if(englishDraftSaveRequestId!==requestId ||
-       selectedTaskId!==currentId) return;
+       englishReviewOwner!==String(currentId)) return;
     const waiting=[...englishDraftSavePendingIds,...englishDraftSaveQueuedIds];
     waiting.forEach(x=>markEnglishConfirmResult(x,false,"重試確認"));
     englishDraftSavePendingId=null;
@@ -4228,7 +4264,10 @@ function englishReviewDisplayChinese(text){
 }
 function renderEnglishReview(items){
   if(englishReviewOwner!==String(selectedTaskId||"")) return;
-  const groupedItems=groupEnglishReviewItems(items);
+  const protectedEditor=englishReviewDirtyIds.size||englishDraftSavePendingId!==null||
+    englishDraftSaveQueuedIds.size||englishFinalizePendingTaskId===englishReviewOwner;
+  const groupedItems=protectedEditor&&currentEnglishReview.length?
+    currentEnglishReview.slice():groupEnglishReviewItems(items);
   const cloud=englishCloudOverridesByTask[selectedTaskId]||{};
   currentEnglishReview=groupedItems.map(row=>{
     const id=Number(row.id),edit=cloud[String(id)];
@@ -4392,6 +4431,10 @@ document.getElementById("finalize-en")?.addEventListener("click",()=>{
     alert("尚未載入此堂課的正式英文內容，已禁止定稿。");
     return;
   }
+  if(englishDraftSavePendingId!==null || englishDraftSaveQueuedIds.size){
+    alert("逐句確認仍在儲存，請先完成中央確認再定稿。");
+    return;
+  }
   document.querySelectorAll("#en-review-list .en-review-row").forEach(row=>{
     const item=currentEnglishReview.find(
       x=>Number(x.id)===Number(row.dataset.enSegment)
@@ -4428,6 +4471,7 @@ document.getElementById("finalize-en")?.addEventListener("click",()=>{
   }
   if(state) state.textContent="正在寫入 Google Drive English Final…";
   englishFinalizePendingTaskId=task.id;
+  englishFinalizeSubmittedSegments=new Map(segments.map(row=>[Number(row.id),row.text]));
   englishFinalizePriorFinishedAt=String(
     remoteStageStatus(task,"en-review")?.finished_at || ""
   );
@@ -4645,6 +4689,19 @@ function completeEnglishFinalizeUi(taskId,confirmationSource){
   if(!taskId || englishFinalizePendingTaskId!==taskId) return;
   englishFinalizePendingTaskId="";
   englishFinalizePriorFinishedAt="";
+  // Clear only edits matching this confirmed final; later edits stay protected.
+  // A remote status alone may belong to another editor, so don't use it to
+  // discard unsaved text without a matching final readback.
+  if(confirmationSource!=="status" && englishReviewOwner===String(taskId) &&
+     englishFinalizeSubmittedSegments){
+    currentEnglishReview.forEach(row=>{
+      if(englishFinalizeSubmittedSegments.get(Number(row.id))===String(row.en||"").trim()){
+        englishReviewDirtyIds.delete(Number(row.id));
+        row.en_confirmed=true;
+      }
+    });
+  }
+  englishFinalizeSubmittedSegments=null;
   englishFinalizedThisSession.add(taskId);
   window.clearTimeout(englishFinalizeWatchdog);
   const state=document.getElementById("en-review-share-state");
@@ -4655,7 +4712,10 @@ function completeEnglishFinalizeUi(taskId,confirmationSource){
   syncEnglishFinalizeButton(task);
   // Refresh only after the server confirms completion. Never submit again.
   if(currentView==="en-review" && selectedTaskId===taskId){
-    window.setTimeout(()=>openEnglishReview(taskId),500);
+    window.setTimeout(()=>{
+      if(selectedTaskId===taskId && englishReviewOwner===String(taskId))
+        requestReviewData(taskId,"en",0);
+    },500);
   }
 }
 
@@ -5079,6 +5139,18 @@ window.addEventListener("message",event=>{
       // Bridge's current Drive English draft wins over an old GitHub cache.
       // review_load returns {original,en,ids,...}, unlike GitHub en.json.
       const loaded=Array.isArray(data.segments)?data.segments:[];
+      if(data.source==="en.final.json" && englishDraftSavePendingId===null &&
+         !englishDraftSaveQueuedIds.size){
+        const confirmed=new Map(loaded.map(row=>[Number(row.id),String(row.en||"").trim()]));
+        currentEnglishReview.forEach(row=>{
+          if(englishReviewDirtyIds.has(Number(row.id)) &&
+             confirmed.has(Number(row.id)) &&
+             confirmed.get(Number(row.id))===String(row.en||"").trim()){
+            englishReviewDirtyIds.delete(Number(row.id));
+            row.en_confirmed=true;
+          }
+        });
+      }
       const dirty=new Map(currentEnglishReview
         .filter(row=>englishReviewDirtyIds.has(Number(row.id)))
         .map(row=>[Number(row.id),row]));
@@ -5131,7 +5203,7 @@ window.addEventListener("message",event=>{
     const verifiedLegacy=data.committed===undefined &&
       Boolean(data.saved_at) && !data.error;
     if(data.ok && englishDraftSaveRequestId &&
-       taskId===String(selectedTaskId||"") &&
+       taskId===englishReviewOwner &&
        String(data.request_id||"")===englishDraftSaveRequestId &&
        (verifiedNew || verifiedLegacy || Boolean(data.error))){
       finishEnglishReviewDraftSave({
