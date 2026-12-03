@@ -607,7 +607,8 @@ class PipelineContracts(unittest.TestCase):
             self.assertIn("function englishSentenceEnded(text)", source)
 
         self.assertIn("function groupEnglishReviewItems(items)", app)
-        self.assertIn("const groupedItems=groupEnglishReviewItems(items)", app)
+        self.assertIn("currentEnglishReview.slice():groupEnglishReviewItems(items)", app)
+        self.assertIn("const protectedEditor=englishReviewDirtyIds.size", app)
         self.assertIn('data-en-ids=', app)
 
         self.assertIn("function englishGroups()", review)
