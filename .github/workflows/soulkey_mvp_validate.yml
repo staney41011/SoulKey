@@ -49,6 +49,7 @@ jobs:
       - name: Pipeline regression contracts
         run: |
           python -m unittest discover -s translation-system/tests -p test_cc_fast_path.py -v
+          python translation-system/tests/test_english_cpu_route.py
           python -m unittest discover -s translation-system/tests -p test_sheets_cc_source_duration.py -v
           python -m unittest discover -s translation-system/tests -p test_source_integrity.py -v
           python -m unittest discover -s translation-system/tests -p test_source_video_duration.py -v

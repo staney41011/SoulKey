@@ -17,9 +17,7 @@ from google_io import (
     update_cells,
     upload_or_replace_file,
 )
-from polish import polish_segments
 from github_review_cache import publish_review_cache
-from runner import get_glossary_terms, resolve_lesson_folders
 from status_io import new_run_id, mark_running, mark_done, mark_error
 
 
@@ -178,6 +176,9 @@ def update_status(sheets, row, status, note):
 
 
 def main():
+    # Local-model imports belong only to the actual Chinese polish job.
+    from polish import polish_segments
+    from runner import get_glossary_terms, resolve_lesson_folders
     parser = argparse.ArgumentParser()
     parser.add_argument("--period", type=int, default=None)
     parser.add_argument("--task-id", default=None)

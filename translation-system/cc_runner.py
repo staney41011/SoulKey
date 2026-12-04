@@ -15,7 +15,7 @@ from google_io import (
     update_cells,
     upload_or_replace_file,
 )
-from runner import resolve_lesson_folders
+from lesson_paths import resolve_lesson_folders
 from polish_runner import attach_english_cc
 from github_review_cache import publish_review_cache
 from status_io import new_run_id, mark_running, mark_done, mark_error
@@ -128,6 +128,7 @@ def main():
         action="store_true",
         help="English 定稿頁專用：抓完 CC 後同步更新中文 review cache 的 source_en",
     )
+    parser.add_argument("--transcript-only", action="store_true")
     args = parser.parse_args()
 
     drive, sheets = build_google_services()
@@ -277,10 +278,18 @@ def main():
         # Keep the already saved English track as a safe fallback when the
         # platform temporarily stops serving live caption bytes.
         if args.refresh_english_review:
-            refreshed = download_english_cc(task["youtube_url"], workdir)
+            refreshed = stored_english_path or download_english_cc(
+                task["youtube_url"], workdir, transcript_only=args.transcript_only,
+                max_bgutil_rounds=2,
+            )
             cc_paths = {"en": Path(refreshed)} if refreshed else {}
         else:
             cc_paths = download_multilingual_cc(task["youtube_url"], workdir)
+        if not cc_paths and not existing_languages and args.refresh_english_review:
+            if not args.transcript_only:
+                mark_error(args.task_id,"cc",sheets=sheets,run_id=run_id,
+                           message="本次未取得英文字幕；不能判定影片沒有 CC")
+            return 42
         if not cc_paths and not existing_languages:
             raise RuntimeError(
                 "YouTube 字幕取得失敗或目前無可取得字幕。"

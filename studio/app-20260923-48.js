@@ -3536,39 +3536,16 @@ function englishReviewItemsFromGithub(payload,fromEnglishCache=false){
 }
 
 async function waitForEnglishCcRefresh(taskId,button,statusEl){
-  const maxAttempts=36;
-  for(let attempt=1;attempt<=maxAttempts;attempt++){
-    if(statusEl){
-      statusEl.textContent="補抓進行中… "+attempt+"/"+maxAttempts;
-    }
-    await new Promise(resolve=>setTimeout(resolve,5000));
-    if(selectedTaskId!==taskId) return;
-
-    try{
-      const response=await fetch(githubReviewUrl(taskId),{
-        method:"GET",
-        cache:"no-store",
-        headers:{"Accept":"application/json"}
-      });
-      if(!response.ok) continue;
-      const refreshed=await response.json();
-      if(selectedTaskId!==taskId ||
-         (refreshed.task_id && refreshed.task_id!==taskId)) return;
-      const available=(refreshed.segments||[]).filter(
-        x=>String(x.source_en||x.en_text||"").trim()
-      ).length;
-      if(available>0){
-        if(statusEl) statusEl.textContent="English CC 補抓完成，正在載入…";
-        await openEnglishReview(taskId);
-        return;
-      }
-    }catch(_){}
-  }
-
-  showNoEnglishCcFallback(taskId);
+  return waitForAiEnglishTranslation(taskId,button,statusEl);
 }
 
 function dispatchEnglishCcRefresh(taskId,button,statusEl){
+  if(!bridgeAuthenticated){if(statusEl)statusEl.textContent="請先連線控制中心。";return;}
+  const current=tasks.find(x=>x.id===taskId);
+  if(englishTranslationActive(remoteStageStatus(current,"en"))){
+    waitForEnglishCcRefresh(taskId,button,statusEl);
+    return;
+  }
   const sent=submitBridgePost({
     action:"run_stage",
     task_id:taskId,
@@ -3582,11 +3559,19 @@ function dispatchEnglishCcRefresh(taskId,button,statusEl){
     return;
   }
 
+  if(current){
+    current.remoteStages=current.remoteStages||{};
+    current.remoteStages.en={task_id:taskId,stage:"en",status:"queued",
+      progress:"0",message:"已送出英文 CC 補抓"};
+  }
   if(button){
     button.disabled=true;
     button.textContent="已送出補抓工作";
   }
-  if(statusEl) statusEl.textContent="已送出，只補抓 English CC，不重跑中文。";
+  const ai=document.getElementById("translate-zh-en");
+  if(ai)ai.disabled=true;
+  if(statusEl) statusEl.textContent="已送出；優先擷取原影片英文字幕，必要時使用中文 Final 產生英文草稿。";
+  window.setTimeout(()=>requestTaskStatuses(),1200);
   waitForEnglishCcRefresh(taskId,button,statusEl);
 }
 
@@ -3610,21 +3595,22 @@ async function waitForAiEnglishTranslation(taskId,button,statusEl){
       const remote=remoteStageStatus(task,"en");
       button.disabled=true;
       button.textContent="英文任務已送出";
-      if(remote?.status==="done"){
-        statusEl.textContent="英文翻譯完成，正在載入人工定稿資料…";
+      if(remote && ["done","needs_review"].includes(remote.status)){
+        statusEl.textContent="英文校正稿已就緒，正在讀取中央資料…";
         requestReviewData(taskId,"en",0);
         return;
       }
       if(remote && ["error","stale"].includes(remote.status)){
-        statusEl.textContent="英文翻譯失敗："+String(remote.message||remoteStatusText(remote.status));
+        statusEl.textContent="英文稿取得失敗："+String(remote.message||remoteStatusText(remote.status));
         button.disabled=false;
-        button.textContent="重新執行中文 → 英文";
         const cc=document.getElementById("refresh-en-cc");
-        if(cc) cc.disabled=false;
+        const ai=document.getElementById("translate-zh-en");
+        if(cc){cc.disabled=false;cc.textContent="重新嘗試擷取 CC";}
+        if(ai){ai.disabled=false;ai.textContent="改用中文 → 英文 AI 翻譯";}
         return;
       }
       if(remote?.status==="running"){
-        statusEl.textContent="中文 → 英文 AI 翻譯執行中"+
+        statusEl.textContent="英文稿處理中"+
           (Number(remote.progress)>0?"（"+remote.progress+"%）":"")+
           (remote.message?"："+remote.message:"");
       }else{
@@ -3696,9 +3682,9 @@ function showNoEnglishCcFallback(taskId){
 
   list.innerHTML=
     '<div class="empty">'+
-      '<b>擷取不到 English CC 字幕，或此影片沒有 English auto-generated CC。</b>'+
-      '<br><br>你可以再嘗試擷取一次；如果確認影片本身沒有 CC，'+
-      '可以直接改用已完成的中文 Final 進行中文 → 英文 AI 翻譯。'+
+      '<b>目前尚未取得可用英文字幕。</b>'+
+      '<br><br>補抓會優先使用原影片 CC；若仍無法取得，系統會在中央驗證通過後以中文 Final 產生英文 AI 草稿。'+
+      '英文草稿仍須人工校正，不會自動定稿。'+
       '<br><br>'+
       '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">'+
         '<button class="ghost" id="refresh-en-cc">重新嘗試擷取 CC</button>'+

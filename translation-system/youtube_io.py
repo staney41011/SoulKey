@@ -1742,7 +1742,7 @@ def download_multilingual_cc(
     return results
 
 
-def download_english_cc(url: str, workdir: Path):
+def download_english_cc(url: str, workdir: Path, *, transcript_only=False, max_bgutil_rounds=8):
     """Fetch only English auto-generated CC without downloading audio."""
     workdir.mkdir(parents=True, exist_ok=True)
 
@@ -1757,12 +1757,15 @@ def download_english_cc(url: str, workdir: Path):
             print("[YouTube CC] transcript API first attempt succeeded", flush=True)
             return recovered
 
+    if transcript_only:
+        return None
+
     # Fallback: bgutil supplies a web Subs PO Token when the transcript
     # interface is blocked from the current cloud worker's exit IP.
     bgutil = _download_english_cc_bgutil_retry(
         url,
         workdir,
-        max_rounds=8,
+        max_rounds=max_bgutil_rounds,
     )
     if bgutil:
         return bgutil

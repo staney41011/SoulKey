@@ -36,7 +36,8 @@ class EnglishCcFetchTests(unittest.TestCase):
     def test_caption_recovery_is_restricted_to_current_lesson(self):
         cc = (ROOT / "translation-system/cc_runner.py").read_text(encoding="utf-8")
         self.assertIn('if args.refresh_english_review:', cc)
-        self.assertIn('refreshed = download_english_cc(task["youtube_url"], workdir)', cc)
+        self.assertIn("refreshed = stored_english_path or download_english_cc(", cc)
+        self.assertIn('task["youtube_url"], workdir, transcript_only=args.transcript_only', cc)
         self.assertIn('str(existing.get("video_id") or "") == match.group(1)', cc)
         self.assertIn('english_cc = cc_paths.get("en") or stored_english_path', cc)
         self.assertIn("無法依此判定影片沒有 CC", cc)

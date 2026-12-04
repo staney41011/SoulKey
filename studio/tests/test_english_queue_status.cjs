@@ -14,5 +14,7 @@ assert.ok(!status.textContent.includes("/72"));
 assert.equal(ctx.englishTranslationActive({status:"queued"}),true);
 assert.equal(ctx.englishTranslationActive({status:"error"}),false);
 assert.ok(s.includes("if(englishTranslationActive(remoteStageStatus(current"));
+assert.ok(s.includes('return waitForAiEnglishTranslation(taskId,button,statusEl);'));
+assert.ok(s.includes('["done","needs_review"].includes(remote.status)'));
 console.log("ENGLISH_QUEUE_STATUS_OK");
 })().catch(e=>{console.error(e);process.exitCode=1;});

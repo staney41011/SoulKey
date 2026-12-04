@@ -145,6 +145,26 @@ def run(cmd, cwd=None):
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
 
+def run_english_cc_attempts(cmd, run_fn, prepare_fn, refresh_fn):
+    """Only caption absence permits another retrieval route, not a write failure."""
+    try:
+        run_fn(cmd + ["--transcript-only"])
+        return True
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 42:
+            raise
+    refresh_fn()
+    prepare_fn()
+    refresh_fn()
+    try:
+        run_fn(cmd)
+        return True
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 42:
+            raise
+        return False
+
+
 def run_verified_tts_job(cmd, retry_waits=(10,30),
                          refresh_credentials=None):
     """Fail closed: selected-language Drive MP3 verification is mandatory.
@@ -384,6 +404,8 @@ def main():
     try:
         runtime = fetch_runtime(args.bridge_url, args.runtime_nonce)
 
+        if args.stage == "en" and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "en"):
+            raise RuntimeError("中央英文任務識別不符，停止執行")
         google_token = str(runtime.get("google_access_token") or "").strip()
         if not google_token:
             raise RuntimeError("Bridge 沒有提供 Google access token")
@@ -466,7 +488,6 @@ def main():
             system_dir / "requirements-gemini.txt"
             if (
                 (args.stage in gemini_only_stages or args.stage == "tts")
-                and not (args.stage == "en" and args.lang == "cc-refresh")
             )
             or (
                 args.stage == "finish"
@@ -711,10 +732,13 @@ def main():
                     "必要時重做 ASR。原人工定稿不會刪除。"
                 ) from exc
 
-        if args.stage == "cc" or (
-            args.stage == "en" and args.lang == "cc-refresh"
-        ):
+        if args.stage == "cc":
             prepare_youtube_runtime()
+        elif args.stage == "en" and args.lang == "cc-refresh":
+            # CC-only jobs use the lightweight caption paths first. A dedicated
+            # CPU runner does not need CUDA, Whisper, or the local polish model.
+            # The caption downloader can use already provisioned providers.
+            print("[CC] Lightweight English caption retrieval", flush=True)
 
         if args.stage == "cc" and args.lang == "multi-audio":
             langs = ",".join(
@@ -1058,6 +1082,63 @@ def main():
                        "Google Sheets formal audio partly complete; "
                        "timing review or per-language retry required")
             cmd=None
+        if cmd and args.stage == "en" and args.lang == "cc-refresh":
+            def refresh_cc_runtime():
+                refreshed = fetch_runtime(args.bridge_url, args.runtime_nonce)
+                if (refreshed.get("task_id") != args.task_id or
+                        refreshed.get("stage") != "en" or
+                        not refreshed.get("google_access_token")):
+                    raise RuntimeError("中央未確認本堂英文任務；停止補抓")
+                os.environ["GOOGLE_ACCESS_TOKEN"] = str(refreshed["google_access_token"])
+                if refreshed.get("gemini_api_key"):
+                    os.environ["GEMINI_API_KEY"] = str(refreshed["gemini_api_key"])
+
+            def prepare_cc_providers():
+                # First try the light transcript API. Only a failed retrieval
+                # needs the original yt-dlp/PO provider stack.
+                try:
+                    subprocess.run(
+                        [sys.executable, "-u", str(system_dir / "setup_wpc_provider.py")],
+                        check=True, timeout=180,
+                    )
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    print("[CC] Optional provider setup incomplete; trying direct caption paths: "
+                          + type(exc).__name__, flush=True)
+
+            cc_obtained = run_english_cc_attempts(
+                cmd, run, prepare_cc_providers, refresh_cc_runtime)
+            if not cc_obtained:
+                # Only the explicit caption-unavailable exit can trigger AI.
+                # No fallback on a network/Drive write failure or a killed worker.
+                from config import SPREADSHEET_ID, TASK_SHEET_RANGE
+                from google_io import build_google_services, read_values, find_file
+                from lesson_paths import resolve_lesson_folders
+                refreshed = fetch_runtime(args.bridge_url, args.runtime_nonce)
+                if (refreshed.get("task_id") != args.task_id or refreshed.get("stage") != "en" or
+                        not refreshed.get("google_access_token") or not refreshed.get("gemini_api_key")):
+                    raise RuntimeError("中央未確認有效授權；停止 AI 備援")
+                os.environ["GOOGLE_ACCESS_TOKEN"] = str(refreshed["google_access_token"])
+                os.environ["GEMINI_API_KEY"] = str(refreshed["gemini_api_key"])
+                drive, sheets = build_google_services()
+                matching = [r for r in read_values(sheets, SPREADSHEET_ID, TASK_SHEET_RANGE)
+                            if r and str(r[0]).strip() == args.task_id]
+                if len(matching) != 1:
+                    raise RuntimeError("中央任務不唯一；停止 AI 備援")
+                row = matching[0]
+                if len(row) < 9 or str(row[8]).strip() != "完成":
+                    raise RuntimeError("尚未完成中文人工定稿；停止 AI 備援")
+                folders = resolve_lesson_folders(drive, sheets, int(row[1]), str(row[2]))
+                if any(find_file(drive, folders["translation"], name) for name in
+                       ("en.final.json", "en.review.draft.json")):
+                    raise RuntimeError("已有英文人工修改；保留現有版本，不自動覆寫")
+                if not find_file(drive, folders["transcript"], "zh-TW.final.json"):
+                    raise RuntimeError("找不到中文人工定稿；停止 AI 備援")
+                verify_asr_source_revision()
+                report(args.bridge_url, args.runtime_nonce, "running",
+                       "本次未取得英文 CC；改用已核對的中文 Final 產生英文 AI 草稿，仍需人工校正")
+                run([sys.executable, str(system_dir / "gemini_text_production_runner.py"),
+                     "--task-id", args.task_id, "--stage", "en"])
+            cmd = None
         if cmd:
             run(cmd)
         if args.stage == "pilot_tts" and not pilot_partial:
@@ -1068,6 +1149,9 @@ def main():
             seed_english_review_cache(
                 args.bridge_url, args.runtime_nonce, args.task_id
             )
+        if args.stage == "en":
+            report(args.bridge_url, args.runtime_nonce, "needs_review",
+                   "英文校正稿已產生；請人工確認，尚未英文定稿")
         print("[WEB-WORKER] 正式 Stage 執行完成。")
 
     except Exception as exc:
