@@ -86,8 +86,18 @@ function soulkeyNextSources_(){
   // Optional task-scoped mode for the sharing panel. Avoid Drive reads for
   // dozens of unrelated lessons whenever one student opens section 06.
   const focusTask=String(arguments[0]||"").trim();
-  const tasks=readTasks_().filter(function(t){
-    return (!focusTask || t.id===focusTask ||
+  const registered=readTasks_();
+  // Scheduled work must never fall back to an old period, even if the
+  // latest period has no English Final yet. Read-only and explicit manual
+  // calls retain historical access.
+  const scheduledOnly=arguments[1]===true && !focusTask;
+  const newest=Math.max.apply(null,registered.filter(function(t){
+    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
+      Number.isFinite(Number(t.period));
+  }).map(function(t){return Number(t.period);}));
+  const tasks=registered.filter(function(t){
+    return (!scheduledOnly || Number(t.period)===newest) &&
+      (!focusTask || t.id===focusTask ||
       (focusTask==="P262" && /^P262-L0[1-4]$/.test(t.id))) &&
       Number(t.period)>=261 && t.en==="完成" &&
       /^P\d+-L\d+$/.test(t.id);
@@ -356,7 +366,7 @@ function soulkeyNextTick(focusTask){
   let completed=null;
   try{
     const start=Date.now();
-    const sources=soulkeyNextSources_(focusTask).filter(function(item){
+    const sources=soulkeyNextSources_(focusTask,true).filter(function(item){
       return focusTask?item.task===focusTask:
         Number(item.period)>=SK_NEXT_AUTO_MIN_PERIOD;
     });

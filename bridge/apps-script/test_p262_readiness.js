@@ -93,12 +93,12 @@ const ctx = vm.createContext({
 });
 new vm.Script(code).runInContext(ctx);
 let result=ctx.soulkeyAutoSheetsInitialAudioReconcile_();
-assert.equal(result.task_id,"P261-L02", "unapproved P262 must be skipped");
-assert.equal(queued[0].task,"P261-L02");
+assert.equal(result.queued,false,"unapproved current period must not trigger an old period");
+assert.equal(queued.length,0);
 qaReady=true;
 result=ctx.soulkeyAutoSheetsInitialAudioReconcile_();
 assert.equal(result.task_id,"P262-L01", "P262 should be first once reviewed");
 assert.equal(result.langs,"es");
-assert.equal(queued[1].task,"P262-L01");
-assert.equal(queued[1].stage,"pilot_tts");
+assert.equal(queued[0].task,"P262-L01");
+assert.equal(queued[0].stage,"pilot_tts");
 console.log("PASS P262 newer lesson priority, QA-gated TTS, 261 backward compatibility");

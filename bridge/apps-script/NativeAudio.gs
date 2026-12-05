@@ -500,7 +500,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage){
   }
   let runError=null;
   try{
-    const sources=soulkeyNextSources_(focusTask).filter(function(source){
+    const sources=soulkeyNextSources_(focusTask,true).filter(function(source){
       return focusTask?source.task===focusTask:
         Number(source.period)>=SK_NEXT_AUTO_MIN_PERIOD;
     }).sort(function(a,b){

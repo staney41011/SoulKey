@@ -317,7 +317,7 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang){
   if(!lock.tryLock(1000))return {ok:false,reason:"busy"};
   try{
     const blockers=[];
-    const lessons=soulkeyNextSources_(focusTask).filter(function(source){
+    const lessons=soulkeyNextSources_(focusTask,true).filter(function(source){
       return focusTask?source.task===focusTask:
         Number(source.period)>=SK_NEXT_AUTO_MIN_PERIOD;
     }).sort(function(a,b){

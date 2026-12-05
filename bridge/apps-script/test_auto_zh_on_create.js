@@ -13,10 +13,10 @@ const jobs=[];
 const statuses=[];
 let fail=false;
 const repoTasks=[
-  {id:"P263-L01",url:"https://youtu.be/new-lesson"},
-  {id:"P263-L02",url:"https://youtu.be/retry-lesson"},
-  {id:"P262-L04",url:"https://youtu.be/old-lesson"},
-  {id:"P263-L03",url:"https://youtu.be/other"},
+  {period:263,id:"P263-L01",url:"https://youtu.be/new-lesson"},
+  {period:263,id:"P263-L02",url:"https://youtu.be/retry-lesson"},
+  {period:262,id:"P262-L04",url:"https://youtu.be/old-lesson"},
+  {period:263,id:"P263-L03",url:"https://youtu.be/other"},
 ];
 const ctx={
   PropertiesService:{getScriptProperties:()=>({
@@ -65,7 +65,9 @@ assert.equal(response.ok,false);
 assert.equal(response.pending,1);
 assert.ok(markers.has(prefix+"P263-L02"));
 fail=false;
+save("P262-L04","https://youtu.be/old-lesson");
 response=ctx.soulkeyAutoStartChineseReconcile_();
+assert.ok(markers.has(prefix+"P262-L04"),"old marker remains untouched");
 assert.equal(response.started,1);
 assert.ok(!markers.has(prefix+"P263-L02"));
 // Never dispatch a changed source that no longer matches creation time.

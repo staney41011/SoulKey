@@ -41,6 +41,14 @@ assert.deepEqual(Array.from(sources,x=>x.task),["P262-L01","P262-L03","P262-L04"
 corrupted=false;
 sources=context.soulkeyNextSources_();
 assert.deepEqual(Array.from(sources,x=>x.task),tasks.map(x=>x.id));
+tasks.push({id:"P263-L01",period:263,en:"待定稿"});
+assert.deepEqual(Array.from(context.soulkeyNextSources_("",true),x=>x.task),[],
+  "new period not ready must never fall back to older courses");
+tasks[tasks.length-1].en="完成";
+assert.deepEqual(Array.from(context.soulkeyNextSources_("",true),x=>x.task),["P263-L01"]);
+assert.deepEqual(Array.from(context.soulkeyNextSources_("P262-L02",true),x=>x.task),["P262-L02"],
+  "explicit historical requests remain allowed");
+
 const ensureStart=next.indexOf("function soulkeyNextEnsureRows_(");
 const ensureEnd=next.indexOf("function soulkeyNextQuota_(",ensureStart);
 assert(ensureStart>0 && ensureEnd>ensureStart);

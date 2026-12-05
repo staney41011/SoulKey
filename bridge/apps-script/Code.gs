@@ -181,7 +181,7 @@ function doPost(e) {
         }
         if(nativeSheetsAction==="delivery_batch"){
           const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
-          if(!/^P263-L0[1-4]$/.test(id))
+          if(!/^P26[34]-L0[1-4]$/.test(id))
             return json_({ok:false,stage:"native_sheets",reason:"current_period_only"});
           const source=soulkeyNextSources_(id)[0];
           if(!source)return json_({ok:false,stage:"native_sheets",reason:"english_final_missing"});
@@ -202,7 +202,7 @@ function doPost(e) {
         }
         if(nativeSheetsAction==="delivery_status"){
           const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
-          if(!/^P263-L0[1-4]$/.test(id))
+          if(!/^P26[34]-L0[1-4]$/.test(id))
             return json_({ok:false,stage:"native_sheets",reason:"current_period_only"});
           const source=soulkeyNextSources_(id)[0];
           if(!source)return json_({ok:false,stage:"native_sheets",reason:"english_final_missing"});
@@ -379,7 +379,7 @@ function doPost(e) {
             reason:repair.reason||""});
         }
         if(nativeSheetsAction==="qa_tick"){
-          if(!/^P26[23]-L0[1-4]$/.test(nativeSheetsTask))
+          if(!/^P26[234]-L0[1-4]$/.test(nativeSheetsTask))
             return json_({ok:false,stage:"native_sheets",
               reason:"current_period_only"});
           const lang=String((e&&e.parameter&&
@@ -389,7 +389,7 @@ function doPost(e) {
             return json_({ok:false,stage:"native_sheets",
               reason:"language_not_selected"});
           const reviewed=[],started=Date.now();
-          for(let i=0;i<(/^P263-/.test(nativeSheetsTask)?1:4)&&Date.now()-started<125000;i++){
+          for(let i=0;i<(/^P26[34]-/.test(nativeSheetsTask)?1:4)&&Date.now()-started<125000;i++){
             const batch=soulkeyNextQAOneBatch_(nativeSheetsTask,lang||null);
             reviewed.push({ok:!!batch.ok,
               lang:batch.lang||"",count:Number(batch.reviewed||0),
@@ -1447,13 +1447,19 @@ function soulkeyAutoMultiReconcile_() {
   const githubToken=String(props.getProperty("GITHUB_TOKEN")||"").trim();
   if(!githubToken) return {ok:false,reason:"github_token_not_configured"};
   const now=Date.now();
+  const registered=readTasks_();
+  const newest=Math.max.apply(null,registered.filter(function(t){
+    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
+      Number.isFinite(Number(t.period));
+  }).map(function(t){return Number(t.period);}));
+  const currentPeriodRows=registered.filter(function(t){return Number(t.period)===newest;});
   const slotKey="AUTO_MULTI_GLOBAL_V2";
   let slot={};
   try{slot=JSON.parse(props.getProperty(slotKey)||"{}");}catch(_){}
   if(Number(slot.expires_at_ms||0)>now){
     return {ok:true,queued:false,reason:"multi_slot_active",task_id:slot.task_id};
   }
-  const allTasks=readTasks_().filter(function(t){
+  const allTasks=currentPeriodRows.filter(function(t){
     return Number(t.period)>=260 && String(t.en||"").trim()==="完成"
       && /^P\d+-L\d+$/.test(String(t.id||""));
   });
@@ -1591,9 +1597,15 @@ function soulkeyAutoSheetAudioRefresh_() {
   const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
   if(!token) return {ok:false,reason:"github_token_missing"};
   const now=Date.now();
+  const registered=readTasks_();
+  const newest=Math.max.apply(null,registered.filter(function(t){
+    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
+      Number.isFinite(Number(t.period));
+  }).map(function(t){return Number(t.period);}));
+  const currentPeriodRows=registered.filter(function(t){return Number(t.period)===newest;});
   const allowed=["th","es","id","vi","hi","ta","ja","ko",
     "km","bn","ne","lo","my","it","pt"];
-  const tasks=(readTasks_()||[]).filter(function(t){
+  const tasks=currentPeriodRows.filter(function(t){
     return Number(t.period)>=260 &&
        String(t.en||"").trim()==="完成" &&
        /^P\d+-L\d+$/.test(String(t.id||""));
@@ -1645,7 +1657,13 @@ function soulkeyAutoSheetsInitialAudioReconcile_() {
   const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
   if(!token) return {ok:false,reason:"github_token_missing"};
   const now=Date.now();
-  const tasks=readTasks_().filter(function(t){
+  const registered=readTasks_();
+  const newest=Math.max.apply(null,registered.filter(function(t){
+    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
+      Number.isFinite(Number(t.period));
+  }).map(function(t){return Number(t.period);}));
+  const currentPeriodRows=registered.filter(function(t){return Number(t.period)===newest;});
+  const tasks=currentPeriodRows.filter(function(t){
     return Number(t.period)>=261 && /^P\d+-L\d+$/.test(String(t.id||"")) &&
       String(t.en||"").trim()==="完成";
   }).sort(function(a,b){
@@ -1727,7 +1745,13 @@ function soulkeyAutoAudioReconcile_() {
   const githubToken=String(props.getProperty("GITHUB_TOKEN")||"").trim();
   if(!githubToken) return {ok:false,reason:"github_token_not_configured"};
   const now=Date.now();
-  const tasks=readTasks_()
+  const registered=readTasks_();
+  const newest=Math.max.apply(null,registered.filter(function(t){
+    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
+      Number.isFinite(Number(t.period));
+  }).map(function(t){return Number(t.period);}));
+  const currentPeriodRows=registered.filter(function(t){return Number(t.period)===newest;});
+  const tasks=currentPeriodRows
     .filter(function(t){return Number(t.period)>=260 &&
       String(t.en||"").trim()==="完成" &&
       /^P\d+-L\d+$/.test(String(t.id||""));})
@@ -3715,11 +3739,21 @@ function soulkeyAutoStartChineseReconcile_(taskIds) {
   const props=PropertiesService.getScriptProperties();
   const prefix="SOULKEY_AUTO_ZH_PENDING_V1_";
   const all=props.getProperties();
-  const ids=(Array.isArray(taskIds) ? taskIds :
+  let ids=(Array.isArray(taskIds) ? taskIds :
     Object.keys(all).filter(function(key){return key.indexOf(prefix)===0;})
       .map(function(key){return key.slice(prefix.length);}))
-    .filter(function(id){return /^P\d+-L\d+(?:-R\d+)?$/.test(id);})
-    .slice(0,12);
+    .filter(function(id){return /^P\d+-L\d+(?:-R\d+)?$/.test(id);});
+  if(!Array.isArray(taskIds)){
+    const registered=readTasks_();
+    const newest=Math.max.apply(null,registered.filter(function(t){
+      return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
+        Number.isFinite(Number(t.period));
+    }).map(function(t){return Number(t.period);}));
+    ids=ids.filter(function(id){
+      return registered.some(function(t){return t.id===id && Number(t.period)===newest;});
+    });
+  }
+  ids=ids.slice(0,12);
   if(!ids.length) return {ok:true,started:0,duplicate:0,pending:0,results:[]};
   const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
   if(!token)return {ok:false,started:0,pending:ids.length,
