@@ -82,6 +82,17 @@ function soulkeyNextSelectedCodes_(taskId,kind){
   return all.filter(function(code){return picked.indexOf(code)>=0;});
 }
 
+function soulkeyNextActivePeriod_(registered){
+  const rows=registered.filter(function(t){
+    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
+      Number.isFinite(Number(t.period));
+  });
+  const pin=Number(PropertiesService.getScriptProperties().getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD")||0);
+  if(pin)return rows.some(function(t){return Number(t.period)===pin;})?pin:0;
+  // Migration anchor: 2026-12-06 current period, not a moving latest-period rule.
+  if(rows.some(function(t){return Number(t.period)===264;}))return 264;
+  return rows.length?Math.max.apply(null,rows.map(function(t){return Number(t.period);})):0;
+}
 function soulkeyNextSources_(){
   // Optional task-scoped mode for the sharing panel. Avoid Drive reads for
   // dozens of unrelated lessons whenever one student opens section 06.
@@ -91,10 +102,7 @@ function soulkeyNextSources_(){
   // latest period has no English Final yet. Read-only and explicit manual
   // calls retain historical access.
   const scheduledOnly=arguments[1]===true && !focusTask;
-  const newest=Math.max.apply(null,registered.filter(function(t){
-    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
-      Number.isFinite(Number(t.period));
-  }).map(function(t){return Number(t.period);}));
+  const newest=scheduledOnly?soulkeyNextActivePeriod_(registered):0;
   const tasks=registered.filter(function(t){
     return (!scheduledOnly || Number(t.period)===newest) &&
       (!focusTask || t.id===focusTask ||
@@ -152,7 +160,7 @@ function soulkeyNextSources_(){
   });
   return sources;
 }
-function soulkeyNextEnsureRows_(sources){
+function soulkeyNextEnsureRows_(sources,focusLang){
   const spreadsheet=SpreadsheetApp.openById(SK_NEXT_SHEET_ID);
   const tab=spreadsheet.getSheetByName(SK_NEXT_TAB);
   if(!tab) throw new Error("missing AppsScript initial translation worksheet");
@@ -180,6 +188,7 @@ function soulkeyNextEnsureRows_(sources){
           String(saved.data[4]||"")!==seg.text ||
           Number(saved.data[2])!==seg.start ||
           Number(saved.data[3])!==seg.end){
+        if(focusLang)throw new Error("source_rows_changed_requires_normal_sync");
         // English was edited. Only invalidate this segment's 15 languages;
         // the previously approved English revision must never be mixed in.
         const literal=data.slice();
@@ -224,7 +233,7 @@ function soulkeyNextQuota_(){
  * PARTIAL is never consumed by Gemma QA or formal TTS. Completed DRAFT remains
  * the separate strictly revision-checked input used by those jobs.
  */
-function soulkeyNextExport_(sources,allRows){
+function soulkeyNextExport_(sources,allRows,focusLang){
   const files=[];
   let partialExports=0;
   sources.forEach(function(source){
@@ -238,7 +247,7 @@ function soulkeyNextExport_(sources,allRows){
     const selected=soulkeyNextSelectedCodes_(source.task,"translation");
     SK_NEXT_PRIORITY_LANGS.forEach(function(lang){
       const index=SK_NEXT_LANGS.indexOf(lang);
-      if(index<0 || selected.indexOf(lang)<0)return;
+      if(index<0 || selected.indexOf(lang)<0 || (focusLang&&lang!==focusLang))return;
       const segments=[];
       source.segments.forEach(function(seg){
         const row=byId[String(seg.id)];
@@ -350,7 +359,7 @@ function soulkeyNextUpdateJobs_(sources,rows){
     tab.getRange(pos,1,1,12).setValues([row]);
   });
 }
-function soulkeyNextTick(focusTask){
+function soulkeyNextTick(focusTask,focusLang,expectedRevision){
   const tickStarted=Date.now();
   const invocationMode=typeof focusTask==="string"?"manual":"scheduled";
   focusTask=soulkeyNextNormalizeTask_(focusTask);
@@ -371,7 +380,12 @@ function soulkeyNextTick(focusTask){
         Number(item.period)>=SK_NEXT_AUTO_MIN_PERIOD;
     });
     if(!sources.length)return {ok:true,lessons:0,note:"Awaiting P261+ English Final"};
-    const seeded=soulkeyNextEnsureRows_(sources);
+    if(focusLang && (!focusTask||SK_NEXT_LANGS.indexOf(focusLang)<0))
+      return {ok:false,reason:"invalid_focused_translation"};
+    if(expectedRevision && (sources.length!==1 ||
+       soulkeyNextSha_(JSON.stringify(sources[0].segments))!==expectedRevision))
+      return {ok:false,reason:"source_revision_changed"};
+    const seeded=soulkeyNextEnsureRows_(sources,focusLang);
     const active={};
     sources.forEach(function(s){active[s.task]=s;});
     const book=SpreadsheetApp.openById(SK_NEXT_SHEET_ID);
@@ -404,7 +418,7 @@ function soulkeyNextTick(focusTask){
       const selected=selectedByTask[source.task];
       SK_NEXT_PRIORITY_LANGS.forEach(function(lang){
         const langIndex=SK_NEXT_LANGS.indexOf(lang);
-        if(langIndex<0 || selected.indexOf(lang)<0)return;
+        if(langIndex<0 || selected.indexOf(lang)<0 || (focusLang&&lang!==focusLang))return;
         rowIndicesByTask[source.task].forEach(function(i){
           if(!String(rows[i][6+langIndex]||"").trim())
             workItems.push({rowIndex:i,languageIndex:langIndex});
@@ -462,7 +476,7 @@ function soulkeyNextTick(focusTask){
     SpreadsheetApp.flush();
     const refreshed=tab.getLastRow()>1?
       tab.getRange(2,1,tab.getLastRow()-1,25).getValues():[];
-    const exported=soulkeyNextExport_(sources,refreshed);
+    const exported=soulkeyNextExport_(sources,refreshed,focusLang);
     soulkeyNextUpdateJobs_(sources,refreshed);
     completed={ok:failed===0,active_lessons:sources.map(function(x){return x.task;}),
       seeded:seeded,requests:requests,translated:translated,failed:failed,
@@ -482,7 +496,7 @@ function soulkeyNextTick(focusTask){
   const qaStarts=[], started=Date.now();
   for(let i=0;i<newDrafts.length;i++){
     // Keep headroom for Google's 6-minute Apps Script runtime limit.
-    if(i>=1 || Date.now()-tickStarted>120000)break;
+    if(focusLang || i>=1 || Date.now()-tickStarted>120000)break;
     const item=newDrafts[i];
     try{
       const qa=soulkeyNextQAOneBatch_(item.task,item.lang);
@@ -554,7 +568,18 @@ function soulkeyNextCoordinator(){
     props.setProperty(leaseKey,lease);
   }finally{lock.releaseLock();}
   try{
-    const result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
+    // Alternate explicit recovery with ordinary current-period processing.
+    // A single failing manual lane must not starve the current period.
+    let result=null;
+    if(typeof soulkeyStudioRecoveryTick_==="function" &&
+       props.getProperty("SOULKEY_RECOVERY_LAST_TURN")!=="manual"){
+      result=soulkeyStudioRecoveryTick_();
+    }
+    if(result)props.setProperty("SOULKEY_RECOVERY_LAST_TURN","manual");
+    else{
+      props.setProperty("SOULKEY_RECOVERY_LAST_TURN","normal");
+      result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
+    }
     checkpoint.state=result&&result.ok===false?"deferred":"returned";
     checkpoint.reason=String(result&&(result.reason||result.error||(result.last&&result.last.reason))||"").slice(0,160);
     return result;

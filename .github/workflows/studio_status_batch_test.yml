@@ -15,6 +15,8 @@ on:
       - studio/styles.css
       - studio/native-pipeline.js
       - studio/tests/test_p261_native_integration.cjs
+      - studio/tests/test_english_finalize_precheck.cjs
+      - bridge/apps-script/test_single_file_recovery.js
       - studio/tests/test_p261_english_missing_source.cjs
       - bridge/apps-script/NativeStudio.gs
       - bridge/apps-script/test_native_studio_gate.js
@@ -53,6 +55,8 @@ on:
       - studio/styles.css
       - studio/native-pipeline.js
       - studio/tests/test_p261_native_integration.cjs
+      - studio/tests/test_english_finalize_precheck.cjs
+      - bridge/apps-script/test_single_file_recovery.js
       - studio/tests/test_p261_english_missing_source.cjs
       - bridge/apps-script/NativeStudio.gs
       - bridge/apps-script/test_native_studio_gate.js
@@ -101,6 +105,8 @@ jobs:
           node studio/tests/test_review_audio_backend.cjs
           node studio/tests/test_language_delivery_layout.cjs
           node studio/tests/test_p261_native_integration.cjs
+          node studio/tests/test_english_finalize_precheck.cjs
+          node bridge/apps-script/test_single_file_recovery.js
           node studio/tests/test_p261_english_missing_source.cjs
           node bridge/apps-script/test_native_studio_gate.js
           node bridge/apps-script/test_unverified_draft_artifacts.js
@@ -123,8 +129,8 @@ jobs:
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261204-english-cpu" in html
-          assert "native-pipeline.js?v=20261128-resume" in html
+          assert "app-20260923-48.js?v=20261206-single-recovery" in html
+          assert "native-pipeline.js?v=20261206-single-recovery" in html
           assert "tts-share-message.js?v=20261120-native-current-share" in html
           assert "id=\"tts-share-copy\"" in html
           assert (html.index("tts-share-message.js?v=") <

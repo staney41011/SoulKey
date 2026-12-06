@@ -66,7 +66,13 @@
   </script>
   <title>SoulKey Studio｜全球翻譯工作台</title>
   <link rel="stylesheet" href="./styles.css?v=20261108-keep-unverified">
-</head>
+<style>
+.native-period-overview{margin:0 0 18px;padding:18px;border:1px solid rgba(128,128,128,.25);border-radius:12px}
+.native-overview-table{width:100%;border-collapse:collapse;font-size:.85rem;min-width:570px}
+.native-overview-table td,.native-overview-table th{padding:9px 6px;text-align:center;border-bottom:1px solid rgba(128,128,128,.18)}
+.native-overview-issue{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid rgba(128,128,128,.18)}
+.native-overview-issue small{display:block;margin-top:3px;opacity:.8}.native-overview-issue button{flex-shrink:0}
+</style></head>
 <body>
   <div class="shell">
     <aside class="sidebar">
@@ -154,6 +160,16 @@
               <select id="dashboard-period"></select>
             </label>
           </div>
+          <section class="native-period-overview" id="native-period-overview" hidden>
+            <div class="panel-head"><div><p class="eyebrow">PRODUCTION CENTER</p><h3>整期交付總覽</h3></div>
+              <button id="native-period-refresh" class="ghost" type="button">更新整期進度</button></div>
+            <p id="native-production-period" aria-live="polite"></p>
+            <button id="native-period-activate" class="ghost" type="button" hidden>設定為本期自動執行</button>
+            <p id="native-period-count" aria-live="polite"></p>
+            <div style="overflow-x:auto"><table class="native-overview-table"><thead><tr><th>課程</th><th>英文</th><th>西文</th><th>泰文</th><th>印尼文</th><th>高棉文</th><th>越南文</th></tr></thead>
+              <tbody id="native-period-rows"></tbody></table></div>
+            <h4>需要介入的任務</h4><div id="native-period-blockers"></div>
+          </section>
           <div id="task-list" class="task-list"></div>
         </div>
       </section>
@@ -833,7 +849,7 @@
   <script src="./config.js?v=20260922-34"></script>
   <script src="./tts-share-message.js?v=20261120-native-current-share"></script>
   <script src="./language-delivery.js?v=20261020-review-preview-v2"></script>
-  <script src="./native-pipeline.js?v=20261128-resume"></script>
-  <script src="./app-20260923-48.js?v=20261204-english-cpu"></script>
+  <script src="./native-pipeline.js?v=20261206-single-recovery"></script>
+  <script src="./app-20260923-48.js?v=20261206-single-recovery"></script>
 </body>
 </html>

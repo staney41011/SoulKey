@@ -119,23 +119,29 @@ function skNQCall_(lang,items){
     generationConfig:{responseMimeType:"application/json",
       responseSchema:schema,temperature:0.1,
       thinkingConfig:{thinkingLevel:"minimal"}}};
-  const endpoint="https://generativelanguage.googleapis.com/v1beta/models/"+
-    SK_NEXT_QA_MODEL+":generateContent";
+  let model=SK_NEXT_QA_MODEL;
   function request(){
+    const endpoint="https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent";
     return UrlFetchApp.fetch(endpoint,{method:"post",
       contentType:"application/json",muteHttpExceptions:true,
       headers:{"x-goog-api-key":key},payload:JSON.stringify(body)});
   }
-  // Transient Gemini 429/502/503/504 must not permanently strand a
-  // fully translated lesson. This is bounded within Apps Script runtime.
-  // Leave transient failures for a future scheduled pass rather than
-  // keeping the shared lock through multiple external requests.
-  function retryTransient(){return request();}
-  let response=retryTransient();
+  let response=request();
   if(response.getResponseCode()===400){
     delete body.generationConfig.responseSchema;
+    delete body.generationConfig.thinkingConfig;
     body.contents[0].parts[0].text+="\nSchema: "+JSON.stringify(schema);
-    response=retryTransient();
+    response=request();
+  }
+  if([429,500,502,503,504].includes(response.getResponseCode())){
+    // Use the existing Gemini credential and existing text fallback model.
+    // Never substitute an unverified grade on model failure.
+    model="gemini-3.1-flash-lite";
+    body.generationConfig.responseSchema=schema;
+    delete body.generationConfig.thinkingConfig;
+    response=request();
+    if(response.getResponseCode()!==200)
+      throw new Error("qa_fallback_http_"+response.getResponseCode());
   }
   if(response.getResponseCode()!==200)
     throw new Error("gemma_http_"+response.getResponseCode());
@@ -157,7 +163,7 @@ function skNQCall_(lang,items){
       throw new Error("gemma_invalid_id_or_grade");
     observed[String(x.id)]=true;
   });
-  return parsed.items;
+  return parsed.items.map(function(x){return Object.assign(x,{review_model:model});});
 }
 function skNQSummary_(audits,decisions){
   const selected=audits.filter(function(a){return a.selected_for_ai;});
@@ -309,7 +315,7 @@ function skNQRepairLastThree_(task,lang,editorialOverride){
   }finally{lock.releaseLock();}
 }
 
-function soulkeyNextQAOneBatch_(focusTask,focusLang){
+function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
   if(PropertiesService.getScriptProperties()
       .getProperty("SOULKEY_NEXT_ENABLED")!=="yes")
     return {ok:false,reason:"native_next_not_enabled"};
@@ -328,6 +334,9 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang){
       return a.task.localeCompare(b.task);
     });
     if(!lessons.length)return {ok:true,reviewed:0,reason:"no_p261_english_final"};
+    if(expectedRevision && (lessons.length!==1 ||
+       soulkeyNextSha_(JSON.stringify(lessons[0].segments))!==expectedRevision))
+      return {ok:false,reason:"source_revision_changed"};
     const terms=skNQTerms_();
     const props=PropertiesService.getScriptProperties();
     const cursorKey="SOULKEY_NEXT_QA_LAST_LANE";
@@ -428,6 +437,11 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang){
               corrected_text:""};
           }
         });
+        reviewed.forEach(function(answer){
+          const decision=decisions[String(answer.id)];
+          if(decision && answer.review_model)decision.review_model=answer.review_model;
+        });
+        old.review_models=Array.from(new Set(Object.values(decisions).map(function(x){return x.review_model;}).filter(Boolean)));
         const summary=skNQSummary_(audits,decisions);
         old.decisions=decisions;old.summary=summary;old.state=summary.state;
         old.audits=audits;old.review_scope=summary.review_scope;

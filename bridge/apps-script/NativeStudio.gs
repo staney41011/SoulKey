@@ -12,7 +12,7 @@ function soulkeyStudioCurrentPeriod_(){
     if(match)newest=Math.max(newest,Number(match[1]));
   });
   return {source:"soulkey-bridge",type:"period_latest",ok:newest>0,
-    period:newest,server_time:new Date().toISOString()};
+    period:newest,production_period:soulkeyNextActivePeriod_(readTasks_()),server_time:new Date().toISOString()};
 }
 
 function soulkeyStudioGlossaryRows_(){
@@ -117,7 +117,7 @@ function soulkeyStudioReceiptAudio_(lesson,lang,receipt){
   }catch(_){return null;}
 }
 
-function soulkeyStudioNativeStatus_(taskId){
+function soulkeyStudioNativeStatus_(taskId,focusLang){
   const id=String(taskId||"").trim();
   if(!/^P\d+-L\d+$/.test(id) || Number(id.match(/^P(\d+)/)[1])<261)
     return {source:"soulkey-bridge",type:"native_pipeline_status",
@@ -134,7 +134,7 @@ function soulkeyStudioNativeStatus_(taskId){
     selected_text_languages:selectedTexts,
     selected_audio_languages:selectedAudio,
     semantic_review_scope:"risk_based_not_full_semantic_review",
-    english_final_ready:!!source,server_time:new Date().toISOString()};
+    english_final_ready:!!source,source_revision:source?soulkeyNextSha_(JSON.stringify(source.segments)):"",server_time:new Date().toISOString()};
   if(!source)return Object.assign(common,{
     state:"awaiting_english_final",can_publish:false,
     blockers:["英文人工定稿尚未完成或來源不符合版本條件"],
@@ -160,7 +160,7 @@ function soulkeyStudioNativeStatus_(taskId){
   ["en"].concat(SK_NEXT_LANGS).forEach(function(lang,ix){
     const textSelected=lang!=="en" && selectedTexts.indexOf(lang)>=0;
     const audioSelected=selectedAudio.indexOf(lang)>=0;
-    if(!textSelected && !audioSelected)return;
+    if((!textSelected && !audioSelected)||(focusLang&&focusLang!==lang))return;
     let count=lang==="en"?total:0;
     if(lang!=="en"){
       sheetRows.forEach(function(row){
@@ -206,6 +206,8 @@ function soulkeyStudioNativeStatus_(taskId){
         item.qa_state=!report?"pending_qa":
           currentQA?String(report.state||"needs_review"):"stale_qa";
         item.qa_revision=currentQA?revision:"";
+        item.qa_error=currentQA?String(report.last_error||""):"";
+        item.qa_models=currentQA?(report.review_models||[]):[];
         if(currentQA){
           item.qa_reviewed=Number(report.summary&&report.summary.model_reviewed_pass||0);
           item.qa_required=Number(report.summary&&report.summary.model_review_required||0);
@@ -311,6 +313,7 @@ function soulkeyStudioNativeStatus_(taskId){
              tag && tag.tag===playback.release_tag &&
              target.getName()===playback.dest_filename){
             item.classroom_copy_url=target.getUrl();
+            item.classroom_copy_id=target.getId();
             item.classroom_copy_state="copied";
             item.classroom_copy_tier=currentTier;
           }else item.classroom_copy_state="retry";
@@ -322,6 +325,11 @@ function soulkeyStudioNativeStatus_(taskId){
       }
       if(item.audio_state!=="done")blockers.push(lang+": 正式音檔未通過");
     }
+    if(typeof soulkeyStudioRecoveryRead_==="function")item.recovery=soulkeyStudioRecoveryRead_(id,lang);
+    const share=skShareModern_(id)?skShareReadEntry_(id,lang):null;
+    item.share_ready=!!(item.audio_state==="done" && item.classroom_copy_tier==="formal" &&
+      item.classroom_copy_url && (!skShareModern_(id) || (share&&share.file&&
+      share.file.id===item.classroom_copy_id)));
     results.push(item);
   });
   const release=blockers.length===0 &&
@@ -433,4 +441,103 @@ function soulkeyStudioResume_(taskId){
   return Object.assign(reply,{ok:!!result.ok,phase:phase,
     reason:String(result.reason||result.error||""),translated:Number(result.translated||0),
     reviewed:Number(result.reviewed||0),queued:Number(result.queued||0),imported:Number(result.imported||0)});
+}
+
+// Explicit one-file recovery queue, stored only in the central control project.
+// It is never inferred from a missing historical file.
+function soulkeyStudioRecoveryKey_(id,lang){return "SOULKEY_RECOVERY_V1_"+id+"_"+lang;}
+function soulkeyStudioRecoveryRead_(id,lang){
+  const raw=PropertiesService.getScriptProperties().getProperty(soulkeyStudioRecoveryKey_(id,lang));
+  try{return JSON.parse(raw||"null");}catch(_){return null;}
+}
+function soulkeyStudioRecoveryState_(item){
+  if(!item)return "not_selected";
+  if(item.share_ready)return "done";
+  if(item.lang!=="en"&&!item.translation_ready)return "translation";
+  if(item.lang!=="en"&&item.qa_state!=="approved_risk_based")return "qa";
+  if(item.audio_state==="needs_review")return "timing_review";
+  return "audio";
+}
+function soulkeyStudioRecoveryRegister_(req){
+  const id=String(req.task_id||""),lang=String(req.lang||""),rev=String(req.source_revision||"");
+  const reply={source:"soulkey-bridge",type:"native_recovery_result",task_id:id,lang:lang};
+  if(!/^P\d+-L\d+$/.test(id)||!SK_AUDIO_LANGUAGES.includes(lang)||!rev)
+    return Object.assign(reply,{ok:false,reason:"invalid_recovery_request"});
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return Object.assign(reply,{ok:false,reason:"busy"});
+  try{
+    const p=PropertiesService.getScriptProperties();
+    if(p.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")
+      return Object.assign(reply,{ok:false,reason:"native_next_not_enabled"});
+    const status=soulkeyStudioNativeStatus_(id,lang);
+    const item=(status.languages||[]).find(function(x){return x.lang===lang;});
+    if(!status.ok||!status.english_final_ready||status.source_revision!==rev||!item||!item.audio_selected)
+      return Object.assign(reply,{ok:false,reason:"source_changed_or_language_not_selected"});
+    const existing=soulkeyStudioRecoveryRead_(id,lang);
+    if(existing&&existing.source_revision===rev&&existing.state==="pending")
+      return Object.assign(reply,{ok:true,reason:"already_registered",job:existing});
+    const phase=soulkeyStudioRecoveryState_(item);
+    if(phase==="done")return Object.assign(reply,{ok:true,reason:"already_delivered"});
+    const job={task_id:id,lang:lang,source_revision:rev,phase:phase,
+      state:"pending",created_at:new Date().toISOString(),updated_at:new Date().toISOString(),
+      due_ms:0,attempts:0};
+    p.setProperty(soulkeyStudioRecoveryKey_(id,lang),JSON.stringify(job));
+    return Object.assign(reply,{ok:true,reason:"registered",job:job});
+  }finally{lock.releaseLock();}
+}
+function soulkeyStudioRecoveryTick_(){
+  const p=PropertiesService.getScriptProperties(),all=p.getProperties();
+  const jobs=Object.keys(all).filter(function(k){return k.indexOf("SOULKEY_RECOVERY_V1_")===0;})
+    .map(function(k){try{return JSON.parse(all[k]);}catch(_){return null;}})
+    .filter(function(j){return j&&j.state==="pending"&&Number(j.due_ms||0)<=Date.now();})
+    .sort(function(a,b){return String(a.updated_at).localeCompare(String(b.updated_at));});
+  if(!jobs.length)return null;
+  const j=jobs[0],key=soulkeyStudioRecoveryKey_(j.task_id,j.lang);
+  let result={ok:false,reason:"unprocessed"};
+  try{
+    const status=soulkeyStudioNativeStatus_(j.task_id,j.lang);
+    const item=(status.languages||[]).find(function(x){return x.lang===j.lang;});
+    if(!status.ok||!status.english_final_ready||status.source_revision!==j.source_revision||
+       !item||!item.audio_selected){
+      j.state="blocked";j.reason="source_changed_or_language_not_selected";
+    }else{
+      j.phase=soulkeyStudioRecoveryState_(item);
+      if(j.phase==="done"){j.state="done";j.reason="verified_delivery";result={ok:true};}
+      else if(j.phase==="timing_review"){j.state="blocked";j.reason="audio_timing_requires_review";}
+      else{
+        result=j.phase==="translation"?soulkeyNextTick(j.task_id,j.lang,j.source_revision):
+          j.phase==="qa"?soulkeyNextQAOneBatch_(j.task_id,j.lang,j.source_revision):
+          soulkeyNextAudioTick(j.task_id,j.lang,j.source_revision);
+        j.reason=String(result.reason||result.error||"").slice(0,180);
+        if(["blocked_requires_review","source_revision_changed","source_rows_changed_requires_normal_sync"].includes(j.reason))j.state="blocked";
+        j.attempts=Number(j.attempts||0)+1;
+        // Bounded central retries only. An explicit re-registration can resume a blocked lane.
+        if(j.attempts>=72){j.state="blocked";j.reason="recovery_retry_limit";}
+      }
+    }
+  }catch(e){j.reason=String(e&&e.message||e).slice(0,180);j.attempts=Number(j.attempts||0)+1;
+    if(j.attempts>=72||j.reason==="source_rows_changed_requires_normal_sync")j.state="blocked";}
+  j.updated_at=new Date().toISOString();
+  j.due_ms=Date.now()+(result.ok?60000:300000);
+  // Only replace the exact registered revision; never clobber a newer request.
+  const current=soulkeyStudioRecoveryRead_(j.task_id,j.lang);
+  if(current&&current.created_at===j.created_at&&current.source_revision===j.source_revision)
+    p.setProperty(key,JSON.stringify(j));
+  return {ok:result.ok,task:j.task_id,lang:j.lang,phase:j.phase,state:j.state,reason:j.reason};
+}
+
+function soulkeyStudioActivatePeriod_(req){
+  const period=Number(req.period),expected=Number(req.expected_period);
+  const reply={source:"soulkey-bridge",type:"native_period_activation_result",period:period};
+  if(!Number.isInteger(period)||period<264||!Number.isInteger(expected))
+    return Object.assign(reply,{ok:false,reason:"invalid_period"});
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return Object.assign(reply,{ok:false,reason:"busy"});
+  try{
+    const rows=readTasks_(),current=soulkeyNextActivePeriod_(rows);
+    if(expected!==current||period<current||!rows.some(function(t){return Number(t.period)===period;}))
+      return Object.assign(reply,{ok:false,reason:"period_changed_or_not_registered",production_period:current});
+    PropertiesService.getScriptProperties().setProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD",String(period));
+    return Object.assign(reply,{ok:true,production_period:period});
+  }finally{lock.releaseLock();}
 }

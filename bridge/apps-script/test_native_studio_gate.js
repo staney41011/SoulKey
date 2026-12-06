@@ -13,6 +13,8 @@ let qaState="approved_risk_based",audioStale=false,audioMissing=false,audioRevie
 const ctx=vm.createContext({
   JSON,Number,String,Array,Object,Math,Date,Set,encodeURIComponent,
   SK_NEXT_LANGS:["es"],
+  PropertiesService:{getScriptProperties:()=>({getProperty:()=>null})},
+  skShareModern_:()=>false,
   DriveApp:{getFileById:id=>({
     getName:()=>("P261-L01-"+id.split("_").pop()+"-sha-"+id.split("_").pop()+
       (audioReview?".preview.mp3":".mp3")),
@@ -21,6 +23,7 @@ const ctx=vm.createContext({
     isTrashed:()=>false
   })},
   Logger:{log:()=>{}},
+  soulkeyNextActivePeriod_:rows=>Math.max(...rows.map(t=>Number(t.period))),
   readTasks_:()=>[{id:"P261-L01",period:261}],
   soulkeyNextSelectedCodes_:(_,kind)=>kind==="audio"?["en","es"]:["es"],
   soulkeyNextSources_:()=>[source],

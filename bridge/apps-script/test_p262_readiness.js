@@ -37,6 +37,7 @@ assert(pilotSrc.includes('"state":"qa_pending"'));
 // Real production source ordering, not a guessed fixture implementation.
 const lesson = {segments:[{id:0,start:0,end:70,text:"Approved English"}]};
 const sourceContext = vm.createContext({
+  soulkeyNextActivePeriod_:rows=>Math.max(...rows.map(t=>Number(t.period))),
   readTasks_: () => [{id:"P261-L02",period:261,en:"完成",lesson:"2"},
                      {id:"P262-L01",period:262,en:"完成",lesson:"1"}],
   lessonFolders_: () => ({translation:{}}),
@@ -59,6 +60,7 @@ let qaReady = false;
 let queued = [];
 const props = new Map();
 const ctx = vm.createContext({
+  soulkeyNextActivePeriod_:rows=>Math.max(...rows.map(t=>Number(t.period))),
   SK_NEXT_PRIORITY_LANGS:priority,
   soulkeyNextSelectedCodes_:()=>["en","es"],
   PropertiesService:{getScriptProperties:()=>({

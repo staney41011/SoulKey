@@ -11,6 +11,7 @@ const ctx={
     getProperty:key=>key==="GITHUB_TOKEN"?"token":(cache.get(key)||""),
     setProperty:(key,value)=>cache.set(key,value),
   })},
+  soulkeyNextActivePeriod_:rows=>Math.max(...rows.map(t=>Number(t.period))),
   readTasks_:()=>[{id:"P262-L01",period:262,en:"完成"}],
   lessonFolders_:()=>({translation:{type:"translation"}}),
   cachedFileId_:(folder,name)=>{

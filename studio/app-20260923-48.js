@@ -1085,6 +1085,8 @@ function renderTasks(){
   const el=document.getElementById("task-list");
 
   renderPeriodSelector();
+  window.SoulKeyNativeUI?.renderOverview(tasksForSelectedPeriod().filter(t=>confirmedRemoteTaskIds.has(String(t.id))),
+    bridgeAuthenticated,{request:jsonpBridgeRequest,submit:submitBridgePost});
 
   if(!bridgeAuthenticated){
     el.innerHTML='<div class="empty">請先連線控制中心並完成驗證；未連線時禁止建立或修改課程。</div>';
@@ -4398,6 +4400,31 @@ document.getElementById("toggle-en-vernacular")?.addEventListener("change",e=>{
   document.getElementById("en-review-list")?.classList.toggle("hide-vernacular",hidden);
 });
 
+// English Final review is advisory for wording; never automatically change the manuscript.
+function englishFinalizePrecheck(rows){
+  const hard=[],warnings=[],seen=new Set();
+  let previous=null;
+  for(const item of rows||[]){
+    const id=Number(item.id),start=Number(item.start),end=Number(item.end);
+    const text=String(item.en||"").trim();
+    if(!Number.isInteger(id)||seen.has(id)||!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<=start)
+      hard.push("第 "+item.id+" 段：編號或時間軸不合法");
+    seen.add(id);
+    if(!text)warnings.push("第 "+id+" 段：英文空白，定稿後會略過");
+    const normalize=t=>String(t||"").toLowerCase().replace(/\s+/g," ").trim();
+    const sentences=text.split(/[.!?]+(?:\s+|$)/).map(normalize).filter(t=>t.length>=25);
+    if(new Set(sentences).size!==sentences.length)warnings.push("第 "+id+" 段：疑似句子重複");
+    if(previous){
+      if(normalize(previous.en).length>=25&&normalize(previous.en)===normalize(text))
+        warnings.push("第 "+previous.id+"、"+id+" 段：相鄰英文相同");
+      if(start<Number(previous.end)-.25)warnings.push("第 "+id+" 段：時間軸重疊");
+      if(start>Number(previous.end)+3)warnings.push("第 "+id+" 段：時間軸有間隔");
+    }
+    previous=item;
+  }
+  return {hard,warnings};
+}
+
 document.getElementById("finalize-en")?.addEventListener("click",()=>{
   if(!selectedTaskId){
     alert("請先從任務總覽選擇一堂課。");
@@ -4429,6 +4456,16 @@ document.getElementById("finalize-en")?.addEventListener("click",()=>{
       item.en=String(row.querySelector(".en-draft")?.value||"").trim();
     }
   });
+
+  const check=englishFinalizePrecheck(currentEnglishReview||[]);
+  if(check.hard.length){
+    alert("英文定稿前檢查未通過：\n"+check.hard.slice(0,10).join("\n")+"\n請修正後再定稿。");
+    return;
+  }
+  if(check.warnings.length&&!confirm("英文定稿前提醒（不會自動改字）：\n"+
+      check.warnings.slice(0,12).join("\n")+
+      (check.warnings.length>12?"\n另有 "+(check.warnings.length-12)+" 項":"")+
+      "\n\n確定已人工確認上述情況，可以繼續定稿？"))return;
 
   const segments=(currentEnglishReview||[]).map((item,index)=>({
     id:Number(item.id??index),
@@ -4592,7 +4629,8 @@ function bridgeClientRequest(fields){
 }
 
 function bridgeSyncRequestFailed(action,reason){
-  if(action==="status_health" || action==="tasks_get"){
+  if(action==="status_health" || action==="tasks_get" || action==="native_pipeline_get"){
+    window.SoulKeyNativeUI?.connectionFailed();
     bridgeAuthenticated=false;
     const humanReason=String(reason||"無法取得控制中心回應");
     setDashboardBridgeState(

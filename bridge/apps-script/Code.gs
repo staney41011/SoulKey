@@ -659,6 +659,12 @@ function doPost(e) {
       });
     }
 
+    if (action === "native_period_activate") {
+      return postMessage_(soulkeyStudioActivatePeriod_(e.parameter||{}));
+    }
+    if (action === "native_recovery_register") {
+      return postMessage_(soulkeyStudioRecoveryRegister_(e.parameter||{}));
+    }
     if (action === "native_pipeline_resume") {
       const taskId=String((e&&e.parameter&&e.parameter.task_id)||"").trim();
       try{return postMessage_(soulkeyStudioResume_(taskId));}
@@ -1448,10 +1454,7 @@ function soulkeyAutoMultiReconcile_() {
   if(!githubToken) return {ok:false,reason:"github_token_not_configured"};
   const now=Date.now();
   const registered=readTasks_();
-  const newest=Math.max.apply(null,registered.filter(function(t){
-    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
-      Number.isFinite(Number(t.period));
-  }).map(function(t){return Number(t.period);}));
+  const newest=soulkeyNextActivePeriod_(registered);
   const currentPeriodRows=registered.filter(function(t){return Number(t.period)===newest;});
   const slotKey="AUTO_MULTI_GLOBAL_V2";
   let slot={};
@@ -1532,8 +1535,10 @@ function soulkeyAutoSheetQualityReconcile_(languages) {
   const githubToken=String(props.getProperty("GITHUB_TOKEN")||"").trim();
   if(!githubToken) return {ok:false,stage:"sheet_qa",reason:"github_token_missing"};
   const now=Date.now();
-  const all=(readTasks_()||[]).filter(function(t){
-    return Number(t.period)>=260 && String(t.en||"").trim()==="完成" &&
+  const registered=readTasks_()||[];
+  const active=soulkeyNextActivePeriod_(registered);
+  const all=registered.filter(function(t){
+    return Number(t.period)===active && Number(t.period)>=260 && String(t.en||"").trim()==="完成" &&
       /^P\d+-L\d+$/.test(String(t.id||""));
   }).sort(function(a,b){
     return Number(b.period)-Number(a.period) || String(a.id).localeCompare(String(b.id));
@@ -1598,10 +1603,7 @@ function soulkeyAutoSheetAudioRefresh_() {
   if(!token) return {ok:false,reason:"github_token_missing"};
   const now=Date.now();
   const registered=readTasks_();
-  const newest=Math.max.apply(null,registered.filter(function(t){
-    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
-      Number.isFinite(Number(t.period));
-  }).map(function(t){return Number(t.period);}));
+  const newest=soulkeyNextActivePeriod_(registered);
   const currentPeriodRows=registered.filter(function(t){return Number(t.period)===newest;});
   const allowed=["th","es","id","vi","hi","ta","ja","ko",
     "km","bn","ne","lo","my","it","pt"];
@@ -1658,10 +1660,7 @@ function soulkeyAutoSheetsInitialAudioReconcile_() {
   if(!token) return {ok:false,reason:"github_token_missing"};
   const now=Date.now();
   const registered=readTasks_();
-  const newest=Math.max.apply(null,registered.filter(function(t){
-    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
-      Number.isFinite(Number(t.period));
-  }).map(function(t){return Number(t.period);}));
+  const newest=soulkeyNextActivePeriod_(registered);
   const currentPeriodRows=registered.filter(function(t){return Number(t.period)===newest;});
   const tasks=currentPeriodRows.filter(function(t){
     return Number(t.period)>=261 && /^P\d+-L\d+$/.test(String(t.id||"")) &&
@@ -1746,10 +1745,7 @@ function soulkeyAutoAudioReconcile_() {
   if(!githubToken) return {ok:false,reason:"github_token_not_configured"};
   const now=Date.now();
   const registered=readTasks_();
-  const newest=Math.max.apply(null,registered.filter(function(t){
-    return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
-      Number.isFinite(Number(t.period));
-  }).map(function(t){return Number(t.period);}));
+  const newest=soulkeyNextActivePeriod_(registered);
   const currentPeriodRows=registered.filter(function(t){return Number(t.period)===newest;});
   const tasks=currentPeriodRows
     .filter(function(t){return Number(t.period)>=260 &&
@@ -3745,10 +3741,7 @@ function soulkeyAutoStartChineseReconcile_(taskIds) {
     .filter(function(id){return /^P\d+-L\d+(?:-R\d+)?$/.test(id);});
   if(!Array.isArray(taskIds)){
     const registered=readTasks_();
-    const newest=Math.max.apply(null,registered.filter(function(t){
-      return /^P\d+-L\d+(?:-R\d+)?$/.test(String(t.id||"")) &&
-        Number.isFinite(Number(t.period));
-    }).map(function(t){return Number(t.period);}));
+    const newest=soulkeyNextActivePeriod_(registered);
     ids=ids.filter(function(id){
       return registered.some(function(t){return t.id===id && Number(t.period)===newest;});
     });

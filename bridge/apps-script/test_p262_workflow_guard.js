@@ -11,7 +11,7 @@ assert(ui.includes('if(selectedTaskId!==taskId) return;'),
 assert(bridge.includes('nativeSheetsAction==="repair_p262_l02"'));
 assert(bridge.includes('original_backup:backupName'));
 assert(bridge.includes('english_final_changed_check_manually'));
-const start=next.indexOf("function soulkeyNextSources_(){");
+const start=next.indexOf("function soulkeyNextActivePeriod_(registered){");
 const end=next.indexOf("function soulkeyNextEnsureRows_(",start);
 assert(start>=0&&end>start);
 let corrupted=true;
@@ -22,7 +22,8 @@ const tasks=[
  {id:"P262-L04",period:262,lesson:"第4堂",en:"完成"}
 ];
 const context={
- readTasks_:()=>tasks,
+  readTasks_:()=>tasks,
+  PropertiesService:{getScriptProperties:()=>({getProperty:()=>null})},
  lessonFolders_:t=>({translation:{task:t}}),
  cachedFileId_:()=> "file-id",
  readJsonFile_:f=>({segments:[{

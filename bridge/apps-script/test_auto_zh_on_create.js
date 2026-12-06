@@ -25,6 +25,7 @@ const ctx={
     setProperty:(key,value)=>{markers.set(key,value);return null;},
     deleteProperty:key=>markers.delete(key)
   })},
+  soulkeyNextActivePeriod_:rows=>Math.max(...rows.map(t=>Number(t.period))),
   readTasks_:()=>repoTasks,
   readLatestStatuses_:()=>({}),
   Logger:{log:()=>{}},

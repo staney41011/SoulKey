@@ -482,7 +482,7 @@ function skAudioHasActiveRun_(lesson,lang,requested,runs){
   });
 }
 
-function soulkeyNextAudioTick(focusTask,focusLanguage){
+function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
   const invocationMode=typeof focusTask==="string"?"manual":"scheduled";
   focusTask=soulkeyNextNormalizeTask_(focusTask);
   focusLanguage=(typeof focusLanguage==="string" &&
@@ -512,6 +512,9 @@ function soulkeyNextAudioTick(focusTask,focusLanguage){
     });
     if(!sources.length)
       return {ok:true,queued:0,imported:0,reason:"no_p261_english_final"};
+    if(expectedRevision && (sources.length!==1 ||
+       soulkeyNextSha_(JSON.stringify(sources[0].segments))!==expectedRevision))
+      return {ok:false,reason:"source_revision_changed"};
     const terms=skNQTerms_();
     const byTask={};
     readTasks_().forEach(function(row){byTask[row.id]=row;});
