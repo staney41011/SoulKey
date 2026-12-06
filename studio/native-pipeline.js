@@ -26,7 +26,7 @@
     if(!item||!item.audio_selected||item.share_ready||!info?.source_revision)return "";
     const key=task+"/"+item.lang;
     const busy=recoveryPending.has(key)||item.recovery?.state==="pending";
-    return '<button type="button" class="ghost" data-native-recover="'+escape(key)+'"'+
+    return '<button type="button" class="ghost recovery-action" data-native-recover="'+escape(key)+'"'+
       (busy||!overviewConnected?' disabled':'')+'>'+ (busy?'已登記／接續中':'獨立補全')+'</button>';
   }
   function renderOverview(tasks,connected,transport){
@@ -51,30 +51,67 @@
     const production=document.getElementById("native-production-period"),activate=document.getElementById("native-period-activate");
     if(production)production.textContent=productionPeriod?"自動執行期數：第"+productionPeriod+"期":"尚未取得中央執行期數";
     if(activate){activate.hidden=!(productionPeriod>0&&overviewPeriod>productionPeriod);activate.disabled=periodActivationPending;}
-    let required=0,delivered=0,known=0;
+    let required=0,delivered=0,known=0,hasExtra=false;
     const issues=[];
+    const setText=(id,value)=>{const node=document.getElementById(id);if(node)node.textContent=value;};
+    const statusCell=(item,selected,current,info)=>{
+      if(!current)return {tone:"unknown",text:"待讀取"};
+      if(!selected)return {tone:"off",text:"未選用"};
+      if(!info.english_final_ready)return {tone:"waiting",text:"待英文"};
+      if(item?.share_ready)return {tone:"done",text:"已交付"};
+      if(!item)return {tone:"unknown",text:"待核對"};
+      if(item.recovery?.state==="blocked"||item.qa_error||["error","needs_review","stale_audio","missing_or_invalid_file"].includes(item.audio_state))
+        return {tone:"attention",text:"待介入"};
+      if(!item.translation_ready)return {tone:"working",text:"初譯"};
+      if(item.lang!=="en"&&item.qa_state!=="approved_risk_based")
+        return {tone:"working",text:"QA 驗收"};
+      if(item.audio_state==="done")return {tone:"waiting",text:item.classroom_copy_state==="copied"?"待索引":"待匯入"};
+      return {tone:"working",text:item.audio_state==="queued"?"配音中":"待配音"};
+    };
     if(rows)rows.innerHTML=overviewTasks.map(t=>{
       const info=last.get(t.id);
-      const current=info?.ok&&overviewFresh.has(t.id);
-      if(current){known++;}
+      const current=!!(info?.ok&&overviewFresh.has(t.id));
+      const selectedCodes=current?Array.from(new Set(info.selected_audio_languages||[])):[];
+      if(current){
+        known++;
+        required+=selectedCodes.length;
+        delivered+=(info.languages||[]).filter(i=>selectedCodes.includes(i.lang)&&i.share_ready).length;
+        if(selectedCodes.some(l=>!compactLangs.includes(l)))hasExtra=true;
+      }
+      if(current)selectedCodes.forEach(lang=>{
+        const item=info.languages?.find(i=>i.lang===lang);
+        if(item?.share_ready)return;
+        const label=!info.english_final_ready?"等待英文人工定稿":phaseLabel(item);
+        const code=statusCell(item,true,current,info);
+        const reason=item?.recovery?.reason;
+        issues.push('<div class="native-overview-issue"><div class="issue-mark '+code.tone+'" aria-hidden="true">'+(code.tone==="attention"?"!":"·")+
+          '</div><div class="issue-copy"><b>'+escape(t.lesson||t.id)+' · '+escape(LANG[lang]||lang)+
+          '</b><small>'+escape(label)+(reason&&label.indexOf(reason)<0?'｜'+escape(reason):'')+
+          '</small></div>'+recoveryButton(t.id,item,info)+'</div>');
+      });
       const cells=compactLangs.map(lang=>{
         const item=current?info.languages?.find(i=>i.lang===lang):null;
-        const selected=item?item.audio_selected:current?info.selected_audio_languages?.includes(lang):null;
-        if(selected)required++;
-        if(item?.share_ready)delivered++;
+        const selected=current&&selectedCodes.includes(lang);
         const label=!current?"待讀取":!selected?"未選用":!info.english_final_ready?"待英文定稿":phaseLabel(item);
-        if(current&&selected&&!item?.share_ready){
-          issues.push('<div class="native-overview-issue"><div><b>'+escape(t.lesson||t.id)+'・'+escape(LANG[lang])+
-            '</b><small>'+escape(label)+(item?.recovery?.reason?'｜'+escape(item.recovery.reason):'')+
-            '</small></div>'+recoveryButton(t.id,item,info)+'</div>');
-        }
-        return '<td title="'+escape(label)+'">'+(item?.share_ready?'✓':escape(label))+'</td>';
+        const c=statusCell(item,selected,current,info);
+        return '<td title="'+escape(label)+'"><span class="production-status '+c.tone+'"><i aria-hidden="true"></i>'+escape(c.text)+'</span></td>';
       }).join("");
-      return '<tr><th>'+escape(t.lesson||t.id)+'</th>'+cells+'</tr>';
+      return '<tr><th scope="row">'+escape(t.lesson||t.id)+'</th>'+cells+'</tr>';
     }).join("");
-    if(count)count.textContent="第"+overviewPeriod+"期｜已核對 "+known+"/"+overviewTasks.length+
-      " 堂｜正式交付 "+delivered+"/"+(known===overviewTasks.length?required:"待核對");
-    if(blockers)blockers.innerHTML=issues.length?issues.join(""):"<small>"+(known===overviewTasks.length?"目前未查到缺件。":"請先讀取中央實際進度。")+"</small>";
+    const allKnown=known===overviewTasks.length;
+    const percent=allKnown&&required?Math.round(delivered/required*100):0;
+    setText("native-metric-delivered",known?String(delivered)+(allKnown?"/"+required:""):"—");
+    setText("native-metric-pending",allKnown?String(Math.max(0,required-delivered)):"—");
+    setText("native-metric-checked",known+"/"+overviewTasks.length);
+    setText("native-issue-count",allKnown?String(issues.length):"—");
+    const progress=document.getElementById("native-production-progress"),fill=document.getElementById("native-production-progress-fill");
+    if(progress){progress.hidden=!(allKnown&&required);progress.setAttribute?.("aria-valuenow",String(percent));}
+    if(fill)fill.style.width=percent+"%";
+    if(count)count.textContent=allKnown?
+      "第"+overviewPeriod+"期 · "+(required?percent+"% 正式交付":"未選擇配音語言")+(hasExtra?" · 含其他已選語言，見下方待處理項目":""):
+      "第"+overviewPeriod+"期 · 已核對 "+known+"/"+overviewTasks.length+" 堂，尚未取得完整資料";
+    if(blockers)blockers.innerHTML=issues.length?issues.join(""):
+      '<div class="production-empty">'+(allKnown?"目前未查到待交付項目。":"等待中央進度核對。")+'</div>';
     if(button){button.disabled=!!overviewPending;button.textContent=overviewPending?"讀取中央資料中…":"更新整期進度";}
   }
   function nextOverview(){

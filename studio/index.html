@@ -65,14 +65,8 @@
     })();
   </script>
   <title>SoulKey Studio｜全球翻譯工作台</title>
-  <link rel="stylesheet" href="./styles.css?v=20261108-keep-unverified">
-<style>
-.native-period-overview{margin:0 0 18px;padding:18px;border:1px solid rgba(128,128,128,.25);border-radius:12px}
-.native-overview-table{width:100%;border-collapse:collapse;font-size:.85rem;min-width:570px}
-.native-overview-table td,.native-overview-table th{padding:9px 6px;text-align:center;border-bottom:1px solid rgba(128,128,128,.18)}
-.native-overview-issue{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid rgba(128,128,128,.18)}
-.native-overview-issue small{display:block;margin-top:3px;opacity:.8}.native-overview-issue button{flex-shrink:0}
-</style></head>
+  <link rel="stylesheet" href="./styles.css?v=20261206-refined-studio">
+</head>
 <body>
   <div class="shell">
     <aside class="sidebar">
@@ -109,9 +103,9 @@
       <section class="view active" id="view-dashboard">
         <div class="hero">
           <div>
-            <span class="hero-label">SOULKEY TRANSLATION PIPELINE</span>
-            <h2>從 YouTube 到多語課程，一步一步確認。</h2>
-            <p>GPU 只在需要時啟動。中文完成並人工定稿後，才開放後續翻譯。</p>
+            <span class="hero-label">SOULKEY / PRODUCTION</span>
+            <h2>全球課程交付</h2>
+            <p>校稿、翻譯、配音與發布，一站掌握。</p>
           </div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end">
             <button class="primary" data-go="new-task">＋ 建立新課程</button>
@@ -122,8 +116,8 @@
           <div class="dashboard-bridge-copy">
             <p class="eyebrow">CONTROL CENTER</p>
             <div>
-              <h3>連線全球翻譯控制中心</h3>
-              <p class="muted">Apps Script URL 已內建。輸入 Bridge Key 後，會自動讀取 Google Sheet 任務與最新 Kaggle 狀態。</p>
+              <h3>中央控制中心</h3>
+              <p class="muted">驗證後同步課程與交付進度。</p>
             </div>
           </div>
           <div class="dashboard-bridge-form">
@@ -138,6 +132,40 @@
           </div>
         </div>
 
+        <div class="panel course-production-panel">
+          <div class="panel-head period-head">
+            <div><p class="eyebrow">COURSES</p><h3>課程任務</h3></div>
+            <label class="period-selector">查看期數
+              <select id="dashboard-period"></select>
+            </label>
+          </div>
+          <section class="native-period-overview" id="native-period-overview" hidden>
+            <div class="production-heading">
+              <div><p class="eyebrow">PRODUCTION / DELIVERY</p><h3>整期交付總覽</h3></div>
+              <button id="native-period-refresh" class="ghost refresh-action" type="button">更新整期進度</button>
+            </div>
+            <div class="production-period-bar">
+              <p id="native-production-period" aria-live="polite"></p>
+              <button id="native-period-activate" class="ghost" type="button" hidden>設定為本期自動執行</button>
+            </div>
+            <div class="production-metrics">
+              <article class="production-metric metric-primary"><span>正式交付</span><strong id="native-metric-delivered">—</strong><small>已驗證播放及分享連結</small></article>
+              <article class="production-metric"><span>待交付</span><strong id="native-metric-pending">—</strong><small>僅計入已選語言</small></article>
+              <article class="production-metric"><span>已核對課程</span><strong id="native-metric-checked">—</strong><small>中央實際資料</small></article>
+            </div>
+            <div class="production-progress" id="native-production-progress" role="progressbar" aria-label="正式交付進度" aria-valuemin="0" aria-valuemax="100" hidden><div id="native-production-progress-fill"></div></div>
+            <p id="native-period-count" class="production-caption" aria-live="polite"></p>
+            <div class="production-section-title"><h4>各堂語言進度</h4><span>六種常用語言</span></div>
+            <div class="production-table-scroll"><table class="native-overview-table"><thead><tr><th scope="col">課程</th><th scope="col">英文<span>EN</span></th><th scope="col">西班牙文<span>ES</span></th><th scope="col">泰文<span>TH</span></th><th scope="col">印尼文<span>ID</span></th><th scope="col">高棉文<span>KM</span></th><th scope="col">越南文<span>VI</span></th></tr></thead>
+              <tbody id="native-period-rows"></tbody></table></div>
+            <div class="production-section-title intervention-title"><h4>需要介入的任務 <span id="native-issue-count" class="issue-count">—</span></h4><span>按語言獨立接續</span></div>
+            <div id="native-period-blockers" class="production-issues"></div>
+          </section>
+          <div class="production-section-title course-list-heading"><h4>課程列表</h4><span>點選課程查看詳細流程</span></div>
+          <div id="task-list" class="task-list"></div>
+        </div>
+        <details class="dashboard-utilities">
+          <summary>工作台資訊與處理流程</summary>
         <div class="stats">
           <article><span>目前任務</span><strong id="stat-tasks">0</strong><small>中央控制中心</small></article>
           <article><span>待人工確認</span><strong id="stat-uncertain">0</strong><small>AI 無法高信心判斷</small></article>
@@ -153,25 +181,7 @@
           <div class="pipeline" id="pipeline"></div>
         </div>
 
-        <div class="panel">
-          <div class="panel-head period-head">
-            <div><p class="eyebrow">COURSES</p><h3>課程任務</h3></div>
-            <label class="period-selector">查看期數
-              <select id="dashboard-period"></select>
-            </label>
-          </div>
-          <section class="native-period-overview" id="native-period-overview" hidden>
-            <div class="panel-head"><div><p class="eyebrow">PRODUCTION CENTER</p><h3>整期交付總覽</h3></div>
-              <button id="native-period-refresh" class="ghost" type="button">更新整期進度</button></div>
-            <p id="native-production-period" aria-live="polite"></p>
-            <button id="native-period-activate" class="ghost" type="button" hidden>設定為本期自動執行</button>
-            <p id="native-period-count" aria-live="polite"></p>
-            <div style="overflow-x:auto"><table class="native-overview-table"><thead><tr><th>課程</th><th>英文</th><th>西文</th><th>泰文</th><th>印尼文</th><th>高棉文</th><th>越南文</th></tr></thead>
-              <tbody id="native-period-rows"></tbody></table></div>
-            <h4>需要介入的任務</h4><div id="native-period-blockers"></div>
-          </section>
-          <div id="task-list" class="task-list"></div>
-        </div>
+        </details>
       </section>
 
       <section class="view" id="view-new-task">
@@ -849,7 +859,7 @@
   <script src="./config.js?v=20260922-34"></script>
   <script src="./tts-share-message.js?v=20261120-native-current-share"></script>
   <script src="./language-delivery.js?v=20261020-review-preview-v2"></script>
-  <script src="./native-pipeline.js?v=20261206-single-recovery"></script>
-  <script src="./app-20260923-48.js?v=20261206-single-recovery"></script>
+  <script src="./native-pipeline.js?v=20261206-refined-studio"></script>
+  <script src="./app-20260923-48.js?v=20261206-refined-studio"></script>
 </body>
 </html>
