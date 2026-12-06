@@ -573,7 +573,8 @@ function soulkeyNextCoordinator(){
     let result=null;
     if(typeof soulkeyStudioRecoveryTick_==="function" &&
        props.getProperty("SOULKEY_RECOVERY_LAST_TURN")!=="manual"){
-      result=soulkeyStudioRecoveryTick_();
+      if(typeof soulkeyRecoveryInboxTick_==="function")result=soulkeyRecoveryInboxTick_();
+      if(!result)result=soulkeyStudioRecoveryTick_();
     }
     if(result)props.setProperty("SOULKEY_RECOVERY_LAST_TURN","manual");
     else{

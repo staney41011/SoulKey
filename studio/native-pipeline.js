@@ -10,7 +10,7 @@
   const last=new Map(),lastRequested=new Map(),resuming=new Set();
   let activePeriod=0,productionPeriod=0,periodActivationPending=false,request=null,submit=null;
   let overviewTasks=[],overviewConnected=false,overviewQueue=[],overviewPending=new Set(),overviewTimers=new Map(),overviewPeriod=0;
-  const recoveryPending=new Set(),overviewFresh=new Map(),overviewData=new Map();
+  const recoveryPending=new Map(),overviewFresh=new Map(),overviewData=new Map();
   const compactLangs=["en","es","th","id","km","vi"];
   function phaseLabel(item){
     if(!item)return "等待資料";
@@ -24,12 +24,36 @@
     if(item.audio_state==="pending_delivery_check")return item.audio_issue||"待中央核對配音及交付";
     return audioText(item);
   }
+  function receiptText(state){
+    return ({sending:"送出中，尚未確認",uncertain:"回執未確認",not_found:"中央尚未查到請求",received:"中央已收件，等待核對",registered:"中央已登記",pending:"中央已登記，排程接續中",rejected:"中央未登記",blocked:"已登記，處理暫停",done:"已完成中央查核",delivered:"正式交付已確認"})[state]||"";
+  }
+  function recoveryMessage(task,item){
+    const key=task+"/"+item.lang,local=recoveryPending.get(key),central=item.recovery;
+    const state=local?.state||central?.state;
+    if(!state)return "";
+    const stamp=central?.updated_at||local?.received_at||central?.received_at||central?.created_at;
+    const id=local?.request_id||central?.request_id;
+    const displayTime=stamp?new Date(stamp):null;
+    const formattedTime=displayTime&&Number.isFinite(displayTime.getTime())?displayTime.toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):String(stamp||"");
+    const phase=central?.phase?({translation:"初譯",qa:"AI 驗收",audio:"配音／交付",timing_review:"時間軸待修復",done:"交付完成"}[central.phase]||central.phase):"";
+    const reason=local?.reason||central?.reason;
+    const friendly=reason==="busy"?"中央工作繁忙，本次未登記":reason==="receipt_unconfirmed"?"尚未取得確切中央回執":reason==="source_changed_or_language_not_selected"?"來源版本或語言設定已變更":reason==="already_registered"?"已存在同版本任務，不重複執行":reason||"";
+    return '<small class="recovery-receipt" role="status">'+escape(receiptText(state))+
+      (phase?" · "+escape(phase):"")+(stamp?" · "+escape(formattedTime):"")+
+      (id?" · 編號 "+escape(id.slice(-10)):"")+(friendly?" · "+escape(friendly):"")+'</small>';
+  }
   function recoveryButton(task,item,info){
     if(!item||!item.audio_selected||item.share_ready||!info?.source_revision)return "";
-    const key=task+"/"+item.lang;
-    const busy=recoveryPending.has(key)||item.recovery?.state==="pending";
-    return '<button type="button" class="ghost recovery-action" data-native-recover="'+escape(key)+'"'+
-      (busy||!overviewConnected?' disabled':'')+'>'+ (busy?'已登記／接續中':'獨立補全')+'</button>';
+    const key=task+"/"+item.lang,local=recoveryPending.get(key),central=item.recovery;
+    const state=local?.state||central?.state;
+    let label="獨立補全",action="data-native-recover",disabled=!overviewConnected;
+    if(state==="sending"){label="送出確認中";disabled=true;}
+    else if(["uncertain","received","registered","pending"].includes(state)){
+      label="查詢任務狀態";action="data-native-receipt";
+    }else if(state==="not_found"){label="重新送出同一請求";}
+    else if(state==="rejected"||state==="blocked"){label="重新補全";}
+    return recoveryMessage(task,item)+'<button type="button" class="ghost recovery-action" '+action+'="'+escape(key)+'"'+
+      (disabled?' disabled':'')+'>'+escape(label)+'</button>';
   }
   function renderOverview(tasks,connected,transport){
     if(transport){request=transport.request||request;submit=transport.submit||submit;}
@@ -136,19 +160,43 @@
     overviewQueue=overviewTasks.map(t=>t.id);overviewFresh.clear();
     nextOverview();
   }
+  function queryRecovery(task,lang){
+    const key=task+"/"+lang,info=overviewData.get(task)||last.get(task);
+    const item=info?.languages?.find(x=>x.lang===lang);
+    const local=recoveryPending.get(key);
+    const id=local?.request_id||item?.recovery?.request_id;
+    const rev=local?.source_revision||item?.recovery?.source_revision||info?.source_revision;
+    if(!overviewConnected)return;
+    if(id&&rev){
+      request?.({action:"native_recovery_receipt",task_id:task,lang:lang,source_revision:rev,request_id:id});
+    }else{
+      request?.({action:"native_overview_get",task_id:task});
+    }
+  }
   function registerRecovery(task,lang){
     const info=overviewData.get(task)||last.get(task),item=info?.languages?.find(x=>x.lang===lang),key=task+"/"+lang;
+    const prior=recoveryPending.get(key);
     if(!overviewConnected||!info?.ok||!info.source_revision||!item?.audio_selected||item.share_ready||
-       recoveryPending.has(key)||item.recovery?.state==="pending")return;
+       ["sending","uncertain","received","registered","pending"].includes(prior?.state)||
+       ["received","pending"].includes(item.recovery?.state))return;
     if(!root.confirm("只補全 "+task+"／"+(LANG[lang]||lang)+"？中央將核對英文來源版本並接續缺少的階段，不重做已交付音檔。"))return;
-    if(!submit?.({action:"native_recovery_register",task_id:task,lang:lang,source_revision:info.source_revision})){
-      root.alert("中央尚未驗證，未送出。");return;
+    const request_id=prior?.state==="not_found"&&prior.source_revision===info.source_revision?prior.request_id:
+      (root.crypto?.randomUUID?.()||("sk-"+Date.now()+"-"+Math.random().toString(36).slice(2)+"-"+Math.random().toString(36).slice(2)));
+    const fields={action:"native_recovery_register",task_id:task,lang:lang,source_revision:info.source_revision,request_id};
+    recoveryPending.set(key,{...fields,state:"sending"});
+    if(!submit?.(fields)){
+      recoveryPending.set(key,{...fields,state:"rejected",reason:"中央尚未驗證，未送出"});
+      drawOverview();draw(task);return;
     }
-    recoveryPending.add(key);drawOverview();draw(task);
-    root.setTimeout(()=>{if(recoveryPending.has(key)){
-      recoveryPending.delete(key);last.delete(task);overviewData.delete(task);overviewFresh.delete(task);drawOverview();draw(task);
-      root.alert("未收到中央回執，請先重新讀取狀態；不會自動重送。");
-    }},90000);
+    drawOverview();draw(task);
+    root.setTimeout(()=>{
+      const current=recoveryPending.get(key);
+      if(current?.request_id===request_id&&current.state==="sending"){
+        recoveryPending.set(key,{...current,state:"uncertain"});
+        drawOverview();draw(task);
+        queryRecovery(task,lang); // read only; never resend a POST
+      }
+    },25000);
   }
   function escape(value){
     return String(value??"").replace(/[&<>"']/g,ch=>({
@@ -388,6 +436,12 @@
     if(data.type==="native_overview_status"&&data.task_id){
       if(!overviewTasks.some(t=>t.id===data.task_id))return;
       overviewData.set(data.task_id,data);
+      if(data.ok)(data.languages||[]).forEach(item=>{
+        const key=data.task_id+"/"+item.lang,local=recoveryPending.get(key);
+        if(item.share_ready)recoveryPending.delete(key);
+        else if(local&&item.recovery?.request_id===local.request_id&&item.recovery.source_revision===local.source_revision)
+          recoveryPending.delete(key);
+      });
       if(data.ok)overviewFresh.set(data.task_id,Date.now());
       else overviewFresh.delete(data.task_id);
       if(overviewPending.has(data.task_id)){
@@ -396,17 +450,34 @@
         nextOverview();
       }else drawOverview();
     }
-    if(data.type==="native_recovery_result" && data.task_id && data.lang){
-      recoveryPending.delete(data.task_id+"/"+data.lang);
-      [last.get(data.task_id),overviewData.get(data.task_id)].forEach(previous=>{
-        const item=previous?.languages?.find(x=>x.lang===data.lang);
-        if(item&&data.job&&previous.source_revision===data.job.source_revision)item.recovery=data.job;
+    if((data.type==="native_recovery_result"||data.type==="native_recovery_receipt")&&data.task_id&&data.lang){
+      const key=data.task_id+"/"+data.lang,local=recoveryPending.get(key);
+      const snapshots=[last.get(data.task_id),overviewData.get(data.task_id)];
+      const matching=snapshots.find(x=>x?.source_revision===data.source_revision);
+      const central=matching?.languages?.find(x=>x.lang===data.lang)?.recovery;
+      if(!data.request_id||!(local?.request_id===data.request_id&&local.source_revision===data.source_revision||
+        !local&&central?.request_id===data.request_id&&central.source_revision===data.source_revision))return;
+      // Exact receipt identity is required; an unrelated or late response cannot unlock another request.
+      let state=data.ok?String(data.receipt_state||"uncertain"):
+        data.reason==="receipt_unconfirmed"?"uncertain":"rejected";
+      if(state==="not_found"&&["received","registered","pending","blocked","done"].includes(local?.state))return;
+      if(state==="not_found"&&local?.state==="sending")state="uncertain";
+      if(data.job?.source_revision===data.source_revision&&["registered","received"].includes(state)&&
+         state!=="received")state=data.job.state||state;
+      if(state==="done")state="registered"; // actual file/share validation decides delivery
+      if(state==="delivered")state="registered";
+      const previous={...(local||{}),request_id:data.request_id,source_revision:data.source_revision,
+        state,reason:data.reason||"",received_at:data.received_at||local?.received_at||""};
+      recoveryPending.set(key,previous);
+      snapshots.forEach(snapshot=>{
+        const item=snapshot?.languages?.find(x=>x.lang===data.lang);
+        if(item&&snapshot.source_revision===data.source_revision&&data.job?.source_revision===data.source_revision)
+          item.recovery=data.job;
       });
       draw(data.task_id);drawOverview();
-      root.alert(data.ok?"中央已確認："+(data.reason==="already_delivered"?"已正式交付，無須重做":data.reason==="already_registered"?"任務已登記，不重複派工":"已登記單檔補全，中央依版本接續"):
-        "中央未登記："+(data.reason||"未知原因"));
-      if(overviewTasks.some(t=>t.id===data.task_id))request?.({action:"native_overview_get",task_id:data.task_id});
-      if(document.getElementById("native-pipeline-panel")?.dataset.nativeTask===data.task_id)refresh(data.task_id,true);
+      // The exact receipt is light. Refresh actual file status independently.
+      if(data.ok&&["registered","pending","blocked"].includes(state)&&overviewConnected)
+        request?.({action:"native_overview_get",task_id:data.task_id});
     }
     if(data.type==="period_latest" && data.ok){
       activePeriod=Number(data.period)||activePeriod;
@@ -432,7 +503,7 @@
     }
   });
   root.addEventListener("click",e=>{
-    const target=e.target.closest?.("[data-native-refresh],[data-native-resume],[data-native-recover],#native-period-refresh,#native-period-activate");
+    const target=e.target.closest?.("[data-native-refresh],[data-native-resume],[data-native-recover],[data-native-receipt],#native-period-refresh,#native-period-activate");
     if(!target)return;
     if(target.id==="native-period-refresh"){refreshOverview();return;}
     if(target.id==="native-period-activate"){
@@ -443,6 +514,10 @@
         root.setTimeout(()=>{if(periodActivationPending){periodActivationPending=false;productionPeriod=0;drawOverview();request?.({action:"period_latest"});}},90000);
       }
       return;
+    }
+    if(target.hasAttribute("data-native-receipt")){
+      const [task,lang]=String(target.dataset.nativeReceipt).split("/");
+      queryRecovery(task,lang);return;
     }
     if(target.hasAttribute("data-native-recover")){
       const [task,lang]=String(target.dataset.nativeRecover).split("/");

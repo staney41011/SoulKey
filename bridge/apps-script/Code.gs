@@ -63,6 +63,7 @@ function doGet(e) {
     "tts_share_links",
     "native_pipeline_get",
     "native_overview_get",
+    "native_recovery_receipt",
     "period_latest",
     "glossary_list"
   ];
@@ -76,6 +77,8 @@ function doGet(e) {
       kind: String((e && e.parameter && e.parameter.kind) || "").trim(),
       chunk_index: String((e && e.parameter && e.parameter.chunk_index) || "0").trim(),
       request_id: String((e && e.parameter && e.parameter.request_id) || "").trim(),
+      lang: String((e && e.parameter && e.parameter.lang) || "").trim(),
+      source_revision: String((e && e.parameter && e.parameter.source_revision) || "").trim(),
       include_edits: String((e && e.parameter && e.parameter.include_edits) || "").trim()
     };
     return jsonp_(callback, bridgeRequest(request));
@@ -664,7 +667,8 @@ function doPost(e) {
       return postMessage_(soulkeyStudioActivatePeriod_(e.parameter||{}));
     }
     if (action === "native_recovery_register") {
-      return postMessage_(soulkeyStudioRecoveryRegister_(e.parameter||{}));
+      const req=e.parameter||{};
+      return postMessage_(req.request_id?soulkeyRecoverySubmit_(req):soulkeyStudioRecoveryRegister_(req));
     }
     if (action === "native_pipeline_resume") {
       const taskId=String((e&&e.parameter&&e.parameter.task_id)||"").trim();
@@ -1093,6 +1097,9 @@ function bridgeRequest(request) {
       };
     }
 
+    if (action === "native_recovery_receipt") {
+      return soulkeyRecoveryReceipt_(request);
+    }
     if (action === "native_overview_get") {
       try{return soulkeyStudioOverview_(request.task_id);}
       catch(error){

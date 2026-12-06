@@ -4629,7 +4629,7 @@ function bridgeClientRequest(fields){
 }
 
 function bridgeSyncRequestFailed(action,reason){
-  if(action==="status_health" || action==="tasks_get" || action==="native_pipeline_get" || action==="native_overview_get"){
+  if(action==="status_health" || action==="tasks_get" || action==="native_pipeline_get" || action==="native_overview_get" || action==="native_recovery_receipt"){
     window.SoulKeyNativeUI?.connectionFailed();
     bridgeAuthenticated=false;
     const humanReason=String(reason||"無法取得控制中心回應");
@@ -4665,6 +4665,7 @@ function jsonpBridgeRequest(fields){
   const timeoutMs=action==="status_health"?20000:
     action==="tasks_get"?45000:
       action==="native_overview_get"?45000:
+        action==="native_recovery_receipt"?20000:
       action==="tts_share_links"?45000:
       action==="course_files"?45000:90000;
   let settled=false;

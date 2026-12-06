@@ -430,3 +430,5 @@ input,select,textarea{border-color:#dce4e9;border-radius:8px}input:focus,select:
   #view-dashboard .production-metric{padding:11px 8px}
   #view-dashboard .production-metric strong{font-size:24px}
 }
+
+.recovery-receipt{display:block;font-size:11px;line-height:1.5;color:#526e77;overflow-wrap:anywhere}.native-overview-issue{flex-wrap:wrap}.native-overview-issue .recovery-receipt{flex-basis:100%;order:3}.native-overview-issue .recovery-action{order:2}

@@ -16,8 +16,10 @@ on:
       - studio/native-pipeline.js
       - studio/tests/test_p261_native_integration.cjs
       - studio/tests/test_fast_overview.cjs
+      - studio/tests/test_recovery_receipt.cjs
       - bridge/apps-script/test_fast_overview.js
       - bridge/apps-script/test_autonomous_qa.js
+      - bridge/apps-script/test_recovery_receipt.js
       - studio/tests/test_english_finalize_precheck.cjs
       - bridge/apps-script/test_single_file_recovery.js
       - studio/tests/test_p261_english_missing_source.cjs
@@ -59,8 +61,10 @@ on:
       - studio/native-pipeline.js
       - studio/tests/test_p261_native_integration.cjs
       - studio/tests/test_fast_overview.cjs
+      - studio/tests/test_recovery_receipt.cjs
       - bridge/apps-script/test_fast_overview.js
       - bridge/apps-script/test_autonomous_qa.js
+      - bridge/apps-script/test_recovery_receipt.js
       - studio/tests/test_english_finalize_precheck.cjs
       - bridge/apps-script/test_single_file_recovery.js
       - studio/tests/test_p261_english_missing_source.cjs
@@ -112,8 +116,10 @@ jobs:
           node studio/tests/test_language_delivery_layout.cjs
           node studio/tests/test_p261_native_integration.cjs
           node studio/tests/test_fast_overview.cjs
+          node studio/tests/test_recovery_receipt.cjs
           node bridge/apps-script/test_fast_overview.js
           node bridge/apps-script/test_autonomous_qa.js
+          node bridge/apps-script/test_recovery_receipt.js
           node studio/tests/test_english_finalize_precheck.cjs
           node bridge/apps-script/test_single_file_recovery.js
           node studio/tests/test_p261_english_missing_source.cjs
@@ -138,8 +144,8 @@ jobs:
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261206-autonomous-qa" in html
-          assert "native-pipeline.js?v=20261206-autonomous-qa" in html
+          assert "app-20260923-48.js?v=20261206-recovery-receipt" in html
+          assert "native-pipeline.js?v=20261206-recovery-receipt" in html
           assert "tts-share-message.js?v=20261120-native-current-share" in html
           assert "id=\"tts-share-copy\"" in html
           assert (html.index("tts-share-message.js?v=") <

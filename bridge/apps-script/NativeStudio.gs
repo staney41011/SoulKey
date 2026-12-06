@@ -156,6 +156,7 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
     Logger.log("[NATIVE-STUDIO] glossary: "+String(e).slice(0,150));
   }
   const results=[],blockers=[];
+  const recoveryProperties=PropertiesService.getScriptProperties().getProperties();
   let translationDone=0,qaDone=0,audioDone=0;
   ["en"].concat(SK_NEXT_LANGS).forEach(function(lang,ix){
     const textSelected=lang!=="en" && selectedTexts.indexOf(lang)>=0;
@@ -328,7 +329,7 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
       }
       if(item.audio_state!=="done")blockers.push(lang+": 正式音檔未通過");
     }
-    if(typeof soulkeyStudioRecoveryRead_==="function")item.recovery=soulkeyStudioRecoveryRead_(id,lang);
+    if(typeof soulkeyStudioRecoveryRead_==="function")item.recovery=soulkeyStudioRecoveryView_(id,lang,recoveryProperties);
     const share=skShareModern_(id)?skShareReadEntry_(id,lang):null;
     item.share_ready=!!(item.audio_state==="done" && item.classroom_copy_tier==="formal" &&
       item.classroom_copy_url && (!skShareModern_(id) || (share&&share.file&&
@@ -453,6 +454,95 @@ function soulkeyStudioRecoveryRead_(id,lang){
   const raw=PropertiesService.getScriptProperties().getProperty(soulkeyStudioRecoveryKey_(id,lang));
   try{return JSON.parse(raw||"null");}catch(_){return null;}
 }
+// Immutable, request-bound central inbox. Only the existing serialized
+// coordinator may promote an inbox entry to a revision-validated job.
+// No long-running worker lock is required to acknowledge an explicit request.
+function soulkeyRecoveryInboxKey_(r){
+  return "SOULKEY_RECOVERY_INBOX_V2_"+soulkeyNextSha_(JSON.stringify([r.task_id,r.lang,r.source_revision,r.request_id]));
+}
+function soulkeyRecoveryRequest_(req){
+  return {task_id:String(req.task_id||""),lang:String(req.lang||""),
+    source_revision:String(req.source_revision||""),request_id:String(req.request_id||"")};
+}
+function soulkeyRecoveryValid_(r){
+  return /^P\d+-L\d+$/.test(r.task_id)&&SK_AUDIO_LANGUAGES.includes(r.lang)&&
+    /^[a-f0-9]{64}$/i.test(r.source_revision)&&/^[a-zA-Z0-9_-]{16,90}$/.test(r.request_id);
+}
+function soulkeyRecoveryReceipt_(req){
+  const r=soulkeyRecoveryRequest_(req),reply=Object.assign({source:"soulkey-bridge",type:"native_recovery_receipt"},r);
+  if(!soulkeyRecoveryValid_(r))return Object.assign(reply,{ok:false,reason:"invalid_recovery_request"});
+  const p=PropertiesService.getScriptProperties(),key=soulkeyRecoveryInboxKey_(r);
+  const raw=p.getProperty(key);
+  if(!raw)return Object.assign(reply,{ok:true,receipt_state:"not_found"});
+  const record=JSON.parse(raw);
+  const outcome=JSON.parse(p.getProperty(key+"_RESULT")||"null");
+  const job=soulkeyStudioRecoveryRead_(r.task_id,r.lang);
+  return Object.assign(reply,{ok:true,receipt_state:outcome?outcome.state:"received",
+    received_at:record.received_at,reason:outcome?outcome.reason:"",
+    job:job&&job.source_revision===r.source_revision?job:null});
+}
+function soulkeyRecoverySubmit_(req){
+  const r=soulkeyRecoveryRequest_(req),reply=Object.assign({source:"soulkey-bridge",type:"native_recovery_result"},r);
+  if(!soulkeyRecoveryValid_(r))return Object.assign(reply,{ok:false,reason:"invalid_recovery_request"});
+  const p=PropertiesService.getScriptProperties(),key=soulkeyRecoveryInboxKey_(r);
+  try{
+    if(p.getProperty(key))return Object.assign(soulkeyRecoveryReceipt_(r),{type:"native_recovery_result"});
+    if(p.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return Object.assign(reply,{ok:false,reason:"native_next_not_enabled"});
+    // Verify the central Sheet is reachable and the lane is actually selected.
+    // The full source revision and delivery proofs are checked on promotion.
+    const row=readTasks_().find(function(t){return t.id===r.task_id;});
+    if(!row||row.en!=="完成"||!soulkeyNextSelectedCodes_(r.task_id,"audio").includes(r.lang))
+      return Object.assign(reply,{ok:false,reason:"source_changed_or_language_not_selected"});
+    const record=Object.assign({},r,{received_at:new Date().toISOString()});
+    p.setProperty(key,JSON.stringify(record));
+    // Read back the exact identity, not an optimistic browser flag.
+    const saved=JSON.parse(p.getProperty(key)||"null");
+    if(!saved||saved.request_id!==r.request_id||saved.source_revision!==r.source_revision)
+      return Object.assign(reply,{ok:false,reason:"receipt_unconfirmed"});
+    return Object.assign(soulkeyRecoveryReceipt_(r),{type:"native_recovery_result"});
+  }catch(e){return Object.assign(reply,{ok:false,reason:"receipt_unconfirmed"});}
+}
+function soulkeyRecoveryInboxTick_(){
+  const p=PropertiesService.getScriptProperties(),all=p.getProperties();
+  const entries=Object.keys(all).filter(function(k){
+    return k.indexOf("SOULKEY_RECOVERY_INBOX_V2_")===0&&!k.endsWith("_RESULT")&&!all[k+"_RESULT"];
+  }).map(function(k){try{return {key:k,request:JSON.parse(all[k])};}catch(_){return null;}})
+    .filter(Boolean).sort(function(a,b){return String(a.request.received_at).localeCompare(String(b.request.received_at));});
+  if(!entries.length)return null;
+  const e=entries[0],r=e.request;
+  if(!soulkeyRecoveryValid_(r)||soulkeyRecoveryInboxKey_(r)!==e.key)return {ok:false,reason:"invalid_inbox_record"};
+  // The ordinary registration function holds the global lock, validates source
+  // and checks existing work. A busy worker cannot cause loss of the inbox.
+  const result=soulkeyStudioRecoveryRegister_(r);
+  if(result.reason==="busy")return {ok:false,reason:"inbox_waiting_worker_lock"};
+  const outcome={state:result.ok?(result.reason==="already_delivered"?"delivered":"registered"):"rejected",
+    reason:result.reason,updated_at:new Date().toISOString()};
+  p.setProperty(e.key+"_RESULT",JSON.stringify(outcome));
+  return {ok:!!result.ok,reason:result.reason,task:r.task_id,lang:r.lang};
+}
+function soulkeyStudioRecoveryView_(id,lang,properties){
+  const all=properties||PropertiesService.getScriptProperties().getProperties();
+  let current=null,latest=null;
+  try{current=JSON.parse(all[soulkeyStudioRecoveryKey_(id,lang)]||"null");}catch(_){}
+  Object.keys(all).filter(function(k){return k.indexOf("SOULKEY_RECOVERY_INBOX_V2_")===0&&!k.endsWith("_RESULT");})
+    .forEach(function(k){
+      try{
+        const r=JSON.parse(all[k]);
+        if(r.task_id!==id||r.lang!==lang)return;
+        const o=JSON.parse(all[k+"_RESULT"]||"null");
+        if(!latest||String(r.received_at)>String(latest.received_at))
+          latest=Object.assign({},r,{receipt_state:o?o.state:"received",receipt_reason:o?o.reason:""});
+      }catch(_){}
+    });
+  if(latest&&(!current||String(latest.received_at)>=String(current.created_at)||current.source_revision===latest.source_revision)){
+    if(latest.receipt_state==="received")return Object.assign({},latest,{state:"received"});
+    if(latest.receipt_state==="rejected"&&(!current||current.state!=="pending"))
+      return Object.assign({},latest,{state:"rejected",reason:latest.receipt_reason});
+    if(current&&current.source_revision===latest.source_revision)
+      return Object.assign({},current,{request_id:latest.request_id,received_at:latest.received_at});
+  }
+  return current;
+}
 function soulkeyStudioRecoveryState_(item){
   if(!item)return "not_selected";
   if(item.share_ready)return "done";
@@ -482,7 +572,7 @@ function soulkeyStudioRecoveryRegister_(req){
     const phase=soulkeyStudioRecoveryState_(item);
     if(phase==="done")return Object.assign(reply,{ok:true,reason:"already_delivered"});
     const job={task_id:id,lang:lang,source_revision:rev,phase:phase,
-      state:"pending",created_at:new Date().toISOString(),updated_at:new Date().toISOString(),
+      state:"pending",request_id:String(req.request_id||""),created_at:new Date().toISOString(),updated_at:new Date().toISOString(),
       due_ms:0,attempts:0};
     p.setProperty(soulkeyStudioRecoveryKey_(id,lang),JSON.stringify(job));
     return Object.assign(reply,{ok:true,reason:"registered",job:job});
@@ -581,7 +671,7 @@ function soulkeyStudioOverview_(taskId){
         qa_state:lang==="en"?"english_final":"approved_risk_based",
         audio_state:"done",classroom_copy_state:"copied",classroom_copy_tier:"formal",
         classroom_copy_url:f.getUrl(),share_ready:true,
-        recovery:soulkeyStudioRecoveryRead_(id,lang)};
+        recovery:soulkeyStudioRecoveryView_(id,lang,properties)};
     }catch(e){return null;}
   }
   // Central plan + final stage are read before accepting the index.
@@ -610,7 +700,7 @@ function soulkeyStudioOverview_(taskId){
   missing.forEach(function(lang){
     const item={lang:lang,audio_selected:true,translation_ready:lang==="en",
       qa_state:lang==="en"?"english_final":"pending_translation",audio_state:"pending_source",
-      classroom_copy_state:"pending",share_ready:false,recovery:soulkeyStudioRecoveryRead_(id,lang)};
+      classroom_copy_state:"pending",share_ready:false,recovery:soulkeyStudioRecoveryView_(id,lang,properties)};
     try{
       if(lang!=="en"){
         const draft=skNQDraft_(source,lang);

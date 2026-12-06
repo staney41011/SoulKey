@@ -13,7 +13,7 @@ let qaState="approved_risk_based",audioStale=false,audioMissing=false,audioRevie
 const ctx=vm.createContext({
   JSON,Number,String,Array,Object,Math,Date,Set,encodeURIComponent,
   SK_NEXT_LANGS:["es"],
-  PropertiesService:{getScriptProperties:()=>({getProperty:()=>null})},
+  PropertiesService:{getScriptProperties:()=>({getProperty:()=>null,getProperties:()=>({})})},
   skShareModern_:()=>false,
   DriveApp:{getFileById:id=>({
     getName:()=>("P261-L01-"+id.split("_").pop()+"-sha-"+id.split("_").pop()+

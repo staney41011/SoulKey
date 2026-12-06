@@ -15,7 +15,7 @@ const ctx=vm.createContext({
  return {lang:l,isTrashed:()=>!exists,getName:()=>l+".mp3",getSize:()=>100,getUrl:()=>l};}},
  skPlaybackOwned_:f=>({task:id,lang:f.lang,sha:"hash-"+f.lang,tier:"formal",source_mp3_id:"source"}),
  skPlaybackFileValid_:f=>!f.isTrashed()&&f.getSize()>0,
- soulkeyStudioRecoveryRead_:()=>null,
+ soulkeyStudioRecoveryRead_:()=>null,soulkeyStudioRecoveryView_:()=>null,
  soulkeyStudioNativeStatus_:()=>{full++;throw Error("full scan not expected")},
  soulkeyNextSources_:()=>{loads++;return [{task:id,segments:[{id:1,text:"source"}],folder:{}}]},
  soulkeyNextSha_:()=> "rev",skNQDraft_:()=>({draft:{segments:[{id:1,text:"target"}]}}),
