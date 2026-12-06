@@ -62,6 +62,7 @@ function doGet(e) {
     "course_files",
     "tts_share_links",
     "native_pipeline_get",
+    "native_overview_get",
     "period_latest",
     "glossary_list"
   ];
@@ -1097,6 +1098,13 @@ function bridgeRequest(request) {
       };
     }
 
+    if (action === "native_overview_get") {
+      try{return soulkeyStudioOverview_(request.task_id);}
+      catch(error){
+        return {source:"soulkey-bridge",type:"native_overview_status",ok:false,
+          task_id:String(request.task_id||""),error:"中央讀取失敗："+String(error&&error.message||error).slice(0,120)};
+      }
+    }
     if (action === "native_pipeline_get") {
       return soulkeyStudioNativeStatus_(request.task_id);
     }

@@ -541,3 +541,103 @@ function soulkeyStudioActivatePeriod_(req){
     return Object.assign(reply,{ok:true,production_period:period});
   }finally{lock.releaseLock();}
 }
+
+// Dashboard-only read: avoid re-running full per-language draft/QA/audio
+// verification for each already-published file. The central index is written
+// only after the formal source + playback proof passes. Validate the current
+// epoch AND the actual published Drive object; a missing index is never a pass.
+// Recovery registration still uses the full strict NativeStatus check.
+function soulkeyStudioOverview_(taskId){
+  const id=String(taskId||"").trim();
+  const base={source:"soulkey-bridge",type:"native_overview_status",task_id:id,server_time:new Date().toISOString()};
+  if(!/^P\d+-L\d+$/.test(id)||Number(id.match(/^P(\d+)/)[1])<261)
+    return Object.assign(base,{ok:false,error:"invalid_task"});
+  const registered=readTasks_().find(function(t){return t.id===id;});
+  if(!registered)return Object.assign(base,{ok:false,error:"task_not_registered"});
+  if(!skShareModern_(id)){
+    const detail=soulkeyStudioNativeStatus_(id);
+    return Object.assign(detail,base);
+  }
+  const selected=soulkeyNextSelectedCodes_(id,"audio");
+  const items=[],missing=[];
+  const properties=PropertiesService.getScriptProperties().getProperties();
+  const epoch=String(properties["SOULKEY_SHARE_EPOCH_"+id]||"");
+  const termsEpoch=String(properties["SOULKEY_SHARE_TERMS_EPOCH"]||"");
+  function indexItem(lang){
+    try{
+      const r=JSON.parse(properties[skShareKey_(id,lang)]||"null");
+      const expected=epoch+"|"+(lang==="en"?"":termsEpoch);
+      if(!r||r.task_id!==id||r.language!==lang||r.epoch!==expected||
+         !r.sha||!r.file||!r.file.id||r.file.native_verified!==true||
+         r.file.audio_kind!=="formal_aligned")return null;
+      const f=DriveApp.getFileById(r.file.id),meta=skPlaybackOwned_(f);
+      if(!skPlaybackFileValid_(f)||!meta||meta.task!==id||meta.lang!==lang||
+         meta.sha!==r.sha||meta.tier!=="formal"||!meta.source_mp3_id||
+         f.getName()!==r.file.name||Number(f.getSize())!==Number(r.file.size))return null;
+      return {lang:lang,audio_selected:true,translation_ready:true,
+        qa_state:lang==="en"?"english_final":"approved_risk_based",
+        audio_state:"done",classroom_copy_state:"copied",classroom_copy_tier:"formal",
+        classroom_copy_url:f.getUrl(),share_ready:true,
+        recovery:soulkeyStudioRecoveryRead_(id,lang)};
+    }catch(e){return null;}
+  }
+  // Central plan + final stage are read before accepting the index.
+  // The full source hash is needed only if a lane is eligible for recovery.
+  const ready=String(registered.en||"")==="完成";
+  if(!ready)return Object.assign(base,{ok:true,selected_audio_languages:selected,
+    english_final_ready:false,source_revision:"",languages:[]});
+  selected.forEach(function(lang){
+    const item=indexItem(lang);
+    if(item)items.push(item);else missing.push(lang);
+  });
+  function unchanged(){
+    const p=PropertiesService.getScriptProperties().getProperties();
+    if(String(p["SOULKEY_SHARE_EPOCH_"+id]||"")!==epoch||
+       String(p["SOULKEY_SHARE_TERMS_EPOCH"]||"")!==termsEpoch)return false;
+    return items.filter(function(i){return i.share_ready;}).every(function(i){
+      return p[skShareKey_(id,i.lang)]===properties[skShareKey_(id,i.lang)];
+    });
+  }
+  if(!missing.length)return unchanged()?Object.assign(base,{ok:true,selected_audio_languages:selected,
+    english_final_ready:true,source_revision:"",languages:items}):Object.assign(base,{ok:false,error:"source_or_index_changed_retry"});
+  const source=soulkeyNextSources_(id).find(function(x){return x.task===id;});
+  if(!source)return Object.assign(base,{ok:false,error:"english_source_unavailable"});
+  const revision=soulkeyNextSha_(JSON.stringify(source.segments));
+  let terms=null;
+  missing.forEach(function(lang){
+    const item={lang:lang,audio_selected:true,translation_ready:lang==="en",
+      qa_state:lang==="en"?"english_final":"pending_translation",audio_state:"pending_source",
+      classroom_copy_state:"pending",share_ready:false,recovery:soulkeyStudioRecoveryRead_(id,lang)};
+    try{
+      if(lang!=="en"){
+        const draft=skNQDraft_(source,lang);
+        item.translation_ready=!!draft;
+        if(draft){
+          if(terms===null)terms=skNQTerms_();
+          const report=readJsonFile_(source.folder,"sheets.qa.native."+lang+".json");
+          const current=soulkeyNextSha_(JSON.stringify({task:id,language:lang,
+            draft:draft.draft.segments,english:source.segments,terms:terms}));
+          const matched=report&&report.revision_key===current;
+          item.qa_state=!report?"pending_qa":matched?String(report.state||"needs_review"):"stale_qa";
+          if(matched){
+            item.qa_error=String(report.last_error||"");
+            item.qa_reviewed=Number(report.summary&&report.summary.model_reviewed_pass||0);
+            item.qa_required=Number(report.summary&&report.summary.model_review_required||0);
+          }
+        }
+      }
+      if(lang==="en"||item.qa_state==="approved_risk_based"){
+        // A receipt alone cannot certify publication. Treat it as a hint until
+        // the detailed gate or the central publisher validates the actual file.
+        const receipt=skAudioReceipt_(source,lang);
+        item.audio_state="pending_delivery_check";
+        item.audio_issue=receipt&&receipt.status==="done"?
+          "已有配音紀錄，待中央核對播放副本及索引":"待中央核對配音及交付";
+      }
+    }catch(e){item.qa_state="draft_revision_error";item.qa_error="待中央核對："+String(e&&e.message||e).slice(0,120);}
+    items.push(item);
+  });
+  if(!unchanged())return Object.assign(base,{ok:false,error:"source_or_index_changed_retry"});
+  return Object.assign(base,{ok:true,selected_audio_languages:selected,
+    english_final_ready:true,source_revision:revision,languages:items});
+}

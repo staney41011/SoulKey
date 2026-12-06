@@ -9,8 +9,8 @@
     my:"緬甸文",it:"義大利文",pt:"葡萄牙文"};
   const last=new Map(),lastRequested=new Map(),resuming=new Set();
   let activePeriod=0,productionPeriod=0,periodActivationPending=false,request=null,submit=null;
-  let overviewTasks=[],overviewConnected=false,overviewQueue=[],overviewPending="",overviewTimer=0,overviewPeriod=0;
-  const recoveryPending=new Set(),overviewFresh=new Map();
+  let overviewTasks=[],overviewConnected=false,overviewQueue=[],overviewPending=new Set(),overviewTimers=new Map(),overviewPeriod=0;
+  const recoveryPending=new Set(),overviewFresh=new Map(),overviewData=new Map();
   const compactLangs=["en","es","th","id","km","vi"];
   function phaseLabel(item){
     if(!item)return "等待資料";
@@ -20,6 +20,7 @@
     if(item.lang!=="en"&&item.qa_state!=="approved_risk_based")
       return item.qa_error?"QA："+item.qa_error:qaText(item);
     if(item.audio_state==="done")return item.classroom_copy_state==="copied"?"待分享索引":"待播放副本";
+    if(item.audio_state==="pending_delivery_check")return item.audio_issue||"待中央核對配音及交付";
     return audioText(item);
   }
   function recoveryButton(task,item,info){
@@ -35,11 +36,11 @@
     overviewTasks=(tasks||[]).filter(isNative).sort((a,b)=>a.id.localeCompare(b.id));
     const period=Number(overviewTasks[0]?.period)||0;
     const changed=period!==overviewPeriod;
-    if(changed){overviewPeriod=period;overviewQueue=[];overviewPending="";
-      root.clearTimeout?.(overviewTimer);overviewFresh.clear();}
+    if(changed){overviewPeriod=period;overviewQueue=[];overviewPending.clear();
+      overviewTimers.forEach(timer=>root.clearTimeout?.(timer));overviewTimers.clear();overviewFresh.clear();overviewData.clear();}
     drawOverview();
     if(changed&&overviewConnected&&overviewTasks.length)
-      root.setTimeout?.(()=>{if(overviewPeriod===period&&!overviewPending)refreshOverview();},500);
+      root.setTimeout?.(()=>{if(overviewPeriod===period&&!overviewPending.size)refreshOverview();},500);
   }
   function drawOverview(){
     const panel=document.getElementById("native-period-overview");
@@ -55,7 +56,7 @@
     const issues=[];
     const setText=(id,value)=>{const node=document.getElementById(id);if(node)node.textContent=value;};
     const statusCell=(item,selected,current,info)=>{
-      if(!current)return {tone:"unknown",text:"待讀取"};
+      if(!current)return {tone:"unknown",text:info?.ok===false?"讀取失敗":"待讀取"};
       if(!selected)return {tone:"off",text:"未選用"};
       if(!info.english_final_ready)return {tone:"waiting",text:"待英文"};
       if(item?.share_ready)return {tone:"done",text:"已交付"};
@@ -65,11 +66,12 @@
       if(!item.translation_ready)return {tone:"working",text:"初譯"};
       if(item.lang!=="en"&&item.qa_state!=="approved_risk_based")
         return {tone:"working",text:"QA 驗收"};
+      if(item.audio_state==="pending_delivery_check")return {tone:"waiting",text:"待交付核對"};
       if(item.audio_state==="done")return {tone:"waiting",text:item.classroom_copy_state==="copied"?"待索引":"待匯入"};
       return {tone:"working",text:item.audio_state==="queued"?"配音中":"待配音"};
     };
     if(rows)rows.innerHTML=overviewTasks.map(t=>{
-      const info=last.get(t.id);
+      const info=overviewData.get(t.id)||last.get(t.id);
       const current=!!(info?.ok&&overviewFresh.has(t.id));
       const selectedCodes=current?Array.from(new Set(info.selected_audio_languages||[])):[];
       if(current){
@@ -92,7 +94,7 @@
       const cells=compactLangs.map(lang=>{
         const item=current?info.languages?.find(i=>i.lang===lang):null;
         const selected=current&&selectedCodes.includes(lang);
-        const label=!current?"待讀取":!selected?"未選用":!info.english_final_ready?"待英文定稿":phaseLabel(item);
+        const label=!current?(info?.ok===false?String(info.error||"讀取失敗"):"待讀取"):!selected?"未選用":!info.english_final_ready?"待英文定稿":phaseLabel(item);
         const c=statusCell(item,selected,current,info);
         return '<td title="'+escape(label)+'"><span class="production-status '+c.tone+'"><i aria-hidden="true"></i>'+escape(c.text)+'</span></td>';
       }).join("");
@@ -109,27 +111,32 @@
     if(fill)fill.style.width=percent+"%";
     if(count)count.textContent=allKnown?
       "第"+overviewPeriod+"期 · "+(required?percent+"% 正式交付":"未選擇配音語言")+(hasExtra?" · 含其他已選語言，見下方待處理項目":""):
-      "第"+overviewPeriod+"期 · 已核對 "+known+"/"+overviewTasks.length+" 堂，尚未取得完整資料";
+      "第"+overviewPeriod+"期 · 已核對 "+known+"/"+overviewTasks.length+" 堂，尚未取得完整資料"+(overviewPending.size?"":"，可按更新整期進度重試");
     if(blockers)blockers.innerHTML=issues.length?issues.join(""):
       '<div class="production-empty">'+(allKnown?"目前未查到待交付項目。":"等待中央進度核對。")+'</div>';
-    if(button){button.disabled=!!overviewPending;button.textContent=overviewPending?"讀取中央資料中…":"更新整期進度";}
+    if(button){button.disabled=!!overviewPending.size;button.textContent=overviewPending.size?"讀取 "+known+"/"+overviewTasks.length+" 堂…":"更新整期進度";}
   }
   function nextOverview(){
-    root.clearTimeout(overviewTimer);
-    overviewPending=overviewQueue.shift()||"";
+    // Bounded parallel reads: a single slow lesson no longer blocks all others.
+    while(overviewConnected&&overviewPending.size<2&&overviewQueue.length){
+      const id=overviewQueue.shift();
+      overviewPending.add(id);
+      if(!request?.({action:"native_overview_get",task_id:id})){
+        overviewPending.delete(id);continue;
+      }
+      const timer=root.setTimeout(()=>{overviewPending.delete(id);overviewTimers.delete(id);
+        overviewFresh.delete(id);drawOverview();nextOverview();},47000);
+      overviewTimers.set(id,timer);
+    }
     drawOverview();
-    if(!overviewPending)return;
-    if(!refresh(overviewPending,true)){overviewPending="";overviewQueue=[];drawOverview();return;}
-    const id=overviewPending;
-    overviewTimer=root.setTimeout(()=>{if(overviewPending===id){overviewPending="";overviewQueue=[];overviewFresh.delete(id);drawOverview();}},95000);
   }
   function refreshOverview(){
-    if(!overviewConnected||overviewPending)return;
+    if(!overviewConnected||overviewPending.size)return;
     overviewQueue=overviewTasks.map(t=>t.id);overviewFresh.clear();
     nextOverview();
   }
   function registerRecovery(task,lang){
-    const info=last.get(task),item=info?.languages?.find(x=>x.lang===lang),key=task+"/"+lang;
+    const info=overviewData.get(task)||last.get(task),item=info?.languages?.find(x=>x.lang===lang),key=task+"/"+lang;
     if(!overviewConnected||!info?.ok||!info.source_revision||!item?.audio_selected||item.share_ready||
        recoveryPending.has(key)||item.recovery?.state==="pending")return;
     if(!root.confirm("只補全 "+task+"／"+(LANG[lang]||lang)+"？中央將核對英文來源版本並接續缺少的階段，不重做已交付音檔。"))return;
@@ -138,7 +145,7 @@
     }
     recoveryPending.add(key);drawOverview();draw(task);
     root.setTimeout(()=>{if(recoveryPending.has(key)){
-      recoveryPending.delete(key);last.delete(task);overviewFresh.delete(task);drawOverview();draw(task);
+      recoveryPending.delete(key);last.delete(task);overviewData.delete(task);overviewFresh.delete(task);drawOverview();draw(task);
       root.alert("未收到中央回執，請先重新讀取狀態；不會自動重送。");
     }},90000);
   }
@@ -402,19 +409,35 @@
     }
     if(data.type==="native_pipeline_status" && data.task_id){
       last.set(data.task_id,data);
+      // Detailed reads must not mark a separate stale overview snapshot fresh.
+      if(!overviewData.has(data.task_id)){
+        if(data.ok)overviewFresh.set(data.task_id,Date.now());
+        else overviewFresh.delete(data.task_id);
+      }
+      draw(data.task_id);drawOverview();
+    }
+    if(data.type==="native_overview_status"&&data.task_id){
+      if(!overviewTasks.some(t=>t.id===data.task_id))return;
+      overviewData.set(data.task_id,data);
       if(data.ok)overviewFresh.set(data.task_id,Date.now());
       else overviewFresh.delete(data.task_id);
-      draw(data.task_id);drawOverview();
-      if(overviewPending===data.task_id)nextOverview();
+      if(overviewPending.has(data.task_id)){
+        overviewPending.delete(data.task_id);
+        root.clearTimeout(overviewTimers.get(data.task_id));overviewTimers.delete(data.task_id);
+        nextOverview();
+      }else drawOverview();
     }
     if(data.type==="native_recovery_result" && data.task_id && data.lang){
       recoveryPending.delete(data.task_id+"/"+data.lang);
-      const previous=last.get(data.task_id),item=previous?.languages?.find(x=>x.lang===data.lang);
-      if(item&&data.job&&previous.source_revision===data.job.source_revision)item.recovery=data.job;
+      [last.get(data.task_id),overviewData.get(data.task_id)].forEach(previous=>{
+        const item=previous?.languages?.find(x=>x.lang===data.lang);
+        if(item&&data.job&&previous.source_revision===data.job.source_revision)item.recovery=data.job;
+      });
       draw(data.task_id);drawOverview();
       root.alert(data.ok?"中央已確認："+(data.reason==="already_delivered"?"已正式交付，無須重做":data.reason==="already_registered"?"任務已登記，不重複派工":"已登記單檔補全，中央依版本接續"):
         "中央未登記："+(data.reason||"未知原因"));
-      refresh(data.task_id,true);
+      if(overviewTasks.some(t=>t.id===data.task_id))request?.({action:"native_overview_get",task_id:data.task_id});
+      if(document.getElementById("native-pipeline-panel")?.dataset.nativeTask===data.task_id)refresh(data.task_id,true);
     }
     if(data.type==="period_latest" && data.ok){
       activePeriod=Number(data.period)||activePeriod;
@@ -483,8 +506,8 @@
   });
   root.SoulKeyNativeUI={
     isNative,render,refresh,getStatus,decorateLanguageRows,renderOverview,
-    connectionFailed(){overviewConnected=false;overviewFresh.clear();overviewQueue=[];overviewPending="";
-      root.clearTimeout(overviewTimer);drawOverview();const t=document.getElementById("native-pipeline-panel")?.dataset.nativeTask;if(t)draw(t);},
+    connectionFailed(){overviewConnected=false;overviewFresh.clear();overviewQueue=[];overviewPending.clear();
+      overviewTimers.forEach(timer=>root.clearTimeout(timer));overviewTimers.clear();overviewData.clear();drawOverview();const t=document.getElementById("native-pipeline-panel")?.dataset.nativeTask;if(t)draw(t);},
     requestPeriod(fn){request=fn||request;return !!request?.({action:"period_latest"});},
     get latestPeriod(){return activePeriod;},
     init(requestFn,submitFn){request=requestFn;submit=submitFn;}

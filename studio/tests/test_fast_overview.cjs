@@ -1,0 +1,15 @@
+const fs=require("fs"),vm=require("vm"),assert=require("node:assert/strict"),path=require("path");
+const src=fs.readFileSync(path.join(__dirname,"../native-pipeline.js"),"utf8"),listeners={},timers=[],requests=[];
+const elements=Object.fromEntries(["native-period-overview","native-period-rows","native-period-count","native-period-blockers","native-period-refresh","native-metric-checked"].map(k=>[k,{innerHTML:"",textContent:"",hidden:false}]));
+const window={addEventListener:(type,fn)=>(listeners[type]??=[]).push(fn),setTimeout:(fn,ms)=>(timers.push({fn,ms}),timers.length),clearTimeout:()=>{}};
+vm.runInNewContext(src,{window,document:{getElementById:k=>elements[k]||null,querySelectorAll:()=>[]}});
+const tasks=[1,2,3,4].map(i=>({id:"P264-L0"+i,period:264,lesson:"第"+i+"堂"}));
+window.SoulKeyNativeUI.renderOverview(tasks,true,{request:q=>(requests.push(q),true),submit:()=>{throw Error("must not write")}});
+timers.find(t=>t.ms===500).fn();
+assert.deepEqual(requests.map(q=>q.task_id),["P264-L01","P264-L02"]);assert(requests.every(q=>q.action==="native_overview_get"));
+const respond=(id,ok=true)=>listeners.message.forEach(fn=>fn({data:{source:"soulkey-bridge",type:"native_overview_status",task_id:id,ok,english_final_ready:true,selected_audio_languages:["en"],languages:[{lang:"en",audio_selected:true,share_ready:true}]}}));
+respond("P264-L02");assert.equal(elements["native-metric-checked"].textContent,"1/4");assert.equal(requests[2].task_id,"P264-L03");
+respond("P264-L03");assert.equal(requests[3].task_id,"P264-L04");
+respond("P264-L04");respond("P264-L01");assert.equal(elements["native-metric-checked"].textContent,"4/4");assert.equal(elements["native-period-refresh"].disabled,false);
+window.SoulKeyNativeUI.connectionFailed();assert.equal(elements["native-period-overview"].hidden,true);
+console.log("FAST_OVERVIEW_OUT_OF_ORDER_AND_BOUNDED_CONCURRENCY_OK");
