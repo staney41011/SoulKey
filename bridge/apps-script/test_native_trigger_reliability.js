@@ -56,10 +56,10 @@ ctx.skNQRisks_=()=>[{id:189,hard_errors:[],risk_flags:[],
   selected_for_ai:true}];
 ctx.soulkeyNextSha_=()=>"digest";
 ctx.readJsonFile_=()=>({revision_key:"digest",
-  decisions:{"189":{grade:"C",reason:"needs human review"}}});
+  decisions:{"189":{grade:"C",reason:"automatic repair exhausted",repair_attempts:4}}});
 const result=ctx.soulkeyNextQAOneBatch_("P263-L02","es");
 assert.equal(result.ok,true);
-assert.equal(result.reason,"blocked_requires_review",
+assert.equal(result.reason,"qa_recovery_pending_or_exhausted",
   "grade C must not be silently reported as QA complete");
 assert.equal(result.blockers.length,1);
 assert.equal(result.blockers[0].task,"P263-L02");

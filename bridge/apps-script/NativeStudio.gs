@@ -208,6 +208,9 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
         item.qa_revision=currentQA?revision:"";
         item.qa_error=currentQA?String(report.last_error||""):"";
         item.qa_models=currentQA?(report.review_models||[]):[];
+        item.qa_repair_exhausted=currentQA?Object.values(report.decisions||{}).filter(function(x){
+          return x.grade==="C"&&Number(x.repair_attempts||0)>=4;
+        }).length:0;
         if(currentQA){
           item.qa_reviewed=Number(report.summary&&report.summary.model_reviewed_pass||0);
           item.qa_required=Number(report.summary&&report.summary.model_review_required||0);
@@ -434,7 +437,7 @@ function soulkeyStudioResume_(taskId){
     phase="translation";result=soulkeyNextTick(id);
   }else{
     phase="qa";result=soulkeyNextQAOneBatch_(id,null);
-    if(result.ok && !result.reviewed && result.reason!=="blocked_requires_review"){
+    if(result.ok && !result.reviewed && !["blocked_requires_review","qa_recovery_pending_or_exhausted"].includes(result.reason)){
       phase="audio";result=soulkeyNextAudioTick(id,"");
     }
   }
@@ -621,6 +624,9 @@ function soulkeyStudioOverview_(taskId){
           item.qa_state=!report?"pending_qa":matched?String(report.state||"needs_review"):"stale_qa";
           if(matched){
             item.qa_error=String(report.last_error||"");
+            item.qa_repair_exhausted=Object.values(report.decisions||{}).filter(function(x){
+              return x.grade==="C"&&Number(x.repair_attempts||0)>=4;
+            }).length;
             item.qa_reviewed=Number(report.summary&&report.summary.model_reviewed_pass||0);
             item.qa_required=Number(report.summary&&report.summary.model_review_required||0);
           }

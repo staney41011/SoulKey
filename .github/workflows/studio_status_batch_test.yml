@@ -17,6 +17,7 @@ on:
       - studio/tests/test_p261_native_integration.cjs
       - studio/tests/test_fast_overview.cjs
       - bridge/apps-script/test_fast_overview.js
+      - bridge/apps-script/test_autonomous_qa.js
       - studio/tests/test_english_finalize_precheck.cjs
       - bridge/apps-script/test_single_file_recovery.js
       - studio/tests/test_p261_english_missing_source.cjs
@@ -59,6 +60,7 @@ on:
       - studio/tests/test_p261_native_integration.cjs
       - studio/tests/test_fast_overview.cjs
       - bridge/apps-script/test_fast_overview.js
+      - bridge/apps-script/test_autonomous_qa.js
       - studio/tests/test_english_finalize_precheck.cjs
       - bridge/apps-script/test_single_file_recovery.js
       - studio/tests/test_p261_english_missing_source.cjs
@@ -111,6 +113,7 @@ jobs:
           node studio/tests/test_p261_native_integration.cjs
           node studio/tests/test_fast_overview.cjs
           node bridge/apps-script/test_fast_overview.js
+          node bridge/apps-script/test_autonomous_qa.js
           node studio/tests/test_english_finalize_precheck.cjs
           node bridge/apps-script/test_single_file_recovery.js
           node studio/tests/test_p261_english_missing_source.cjs
@@ -135,8 +138,8 @@ jobs:
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261206-fast-overview" in html
-          assert "native-pipeline.js?v=20261206-fast-overview" in html
+          assert "app-20260923-48.js?v=20261206-autonomous-qa" in html
+          assert "native-pipeline.js?v=20261206-autonomous-qa" in html
           assert "tts-share-message.js?v=20261120-native-current-share" in html
           assert "id=\"tts-share-copy\"" in html
           assert (html.index("tts-share-message.js?v=") <

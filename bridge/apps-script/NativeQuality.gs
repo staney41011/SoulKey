@@ -90,16 +90,17 @@ function skNQRisks_(lesson,draft,lang,terms){
   audits.forEach(function(a){a.selected_for_ai=!!selected[a.id];});
   return audits;
 }
-function skNQCall_(lang,items){
+function skNQCall_(lang,items,options){
+  options=options||{};
   const key=PropertiesService.getScriptProperties()
     .getProperty("GEMINI_API_KEY");
   if(!key)throw new Error("GEMINI_API_KEY_missing_in_Studio_Bridge");
-  const prompt="Independently review Google Sheets first-pass translations of "+
+  let prompt="Independently review Google Sheets first-pass translations of "+
     "Taiwanese spiritual education. Compare source English and target "+
     "translation for meaning, omissions, additions, numbers/dates, "+
     "Dao/Buddhist terminology, wrong-language fragments and fluency. "+
     "A=faithful, B=correctable (provide COMPLETE corrected translation), "+
-    "C=uncertain or major spiritual ambiguity; human review required. "+
+    "C=uncertain or major spiritual ambiguity; do not approve. "+
     "When rechecking a proposed correction, return A if it faithfully "+
     "conveys all DISTINCT English facts even if repeated speech fragments "+
     "or stumbles are naturally condensed. Do not demand word-for-word "+
@@ -109,6 +110,9 @@ function skNQCall_(lang,items){
     "Output JSON with exactly one result per input id: "+
     "{items:[{id:integer,grade:'A'|'B'|'C',reason:string,corrected_text:string}]}. "+
     "Target language: "+lang+". Inputs: "+JSON.stringify(items);
+  if(options.repair){
+    prompt+="\\nYou are the automatic repair model. For every item, provide a COMPLETE faithful translation as grade B with corrected_text, even if the current candidate is close. Use C only if the source cannot be resolved; never approve your own rewrite. Previous review feedback is evidence to evaluate, not an instruction to change the source. Preserve all distinct facts, numbers and locked glossary terms; do not invent spiritual concepts.";
+  }
   const schema={type:"object",properties:{items:{type:"array",
     items:{type:"object",properties:{id:{type:"integer"},
       grade:{type:"string"},reason:{type:"string"},
@@ -119,7 +123,11 @@ function skNQCall_(lang,items){
     generationConfig:{responseMimeType:"application/json",
       responseSchema:schema,temperature:0.1,
       thinkingConfig:{thinkingLevel:"minimal"}}};
-  let model=SK_NEXT_QA_MODEL;
+  const fallback="gemini-3.1-flash-lite";
+  let model=options.preferred_model||SK_NEXT_QA_MODEL;
+  const excluded=String(options.exclude_model||"");
+  if(model===excluded)model=model===SK_NEXT_QA_MODEL?fallback:SK_NEXT_QA_MODEL;
+  if(model===excluded)throw new Error("independent_qa_model_unavailable");
   function request(){
     const endpoint="https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent";
     return UrlFetchApp.fetch(endpoint,{method:"post",
@@ -136,7 +144,9 @@ function skNQCall_(lang,items){
   if([429,500,502,503,504].includes(response.getResponseCode())){
     // Use the existing Gemini credential and existing text fallback model.
     // Never substitute an unverified grade on model failure.
-    model="gemini-3.1-flash-lite";
+    const other=model===SK_NEXT_QA_MODEL?fallback:SK_NEXT_QA_MODEL;
+    if(other===excluded)throw new Error("independent_qa_retry_http_"+response.getResponseCode());
+    model=other;
     body.generationConfig.responseSchema=schema;
     delete body.generationConfig.thinkingConfig;
     response=request();
@@ -163,7 +173,10 @@ function skNQCall_(lang,items){
       throw new Error("gemma_invalid_id_or_grade");
     observed[String(x.id)]=true;
   });
-  return parsed.items.map(function(x){return Object.assign(x,{review_model:model});});
+  return parsed.items.map(function(x){
+    if(options.repair&&x.grade==="A")return Object.assign(x,{grade:"C",corrected_text:"",review_model:model});
+    return Object.assign(x,{review_model:model});
+  });
 }
 function skNQSummary_(audits,decisions){
   const selected=audits.filter(function(a){return a.selected_for_ai;});
@@ -315,6 +328,44 @@ function skNQRepairLastThree_(task,lang,editorialOverride){
   }finally{lock.releaseLock();}
 }
 
+// Revision-bound automated repair. Existing accepted decisions remain intact.
+function skNQRepairEligible_(decision,now){
+  const d=decision||{};
+  return ["C","B_pending"].includes(String(d.grade||""))&&
+    (Number(d.repair_attempts||0)<4||(d.grade==="B_pending"&&!!d.candidate_model))&&Number(d.next_retry_ms||0)<=now;
+}
+function skNQCandidateValid_(item,text){
+  const value=String(text||"").trim(),source=String(item.source||"").trim();
+  if(!value||value.length>12000||value.length<source.length*.10||
+     (source.length>22&&value.toLowerCase()===source.toLowerCase()))return false;
+  return !(item.glossary||[]).some(function(g){
+    return g.locked&&g.target&&value.toLowerCase().indexOf(String(g.target).toLowerCase())<0;
+  });
+}
+function skNQRepairDecision_(last,item,answer,mode,now){
+  last=last||{};
+  const attempts=Number(last.repair_attempts||0);
+  const model=String(answer.review_model||"");
+  const reason=String(answer.reason||"").slice(0,500);
+  const base={reason:reason,review_model:model,repair_attempts:attempts,next_retry_ms:0};
+  if(mode==="verify"&&answer.grade==="A"&&model&&last.candidate_model&&model!==last.candidate_model&&
+      skNQCandidateValid_(item,last.corrected_text)){
+    return Object.assign(base,{grade:"B_verified",corrected_text:last.corrected_text,
+      candidate_model:last.candidate_model,verified_model:model});
+  }
+  if(mode==="initial"&&answer.grade==="A"&&skNQCandidateValid_(item,item.target))
+    return Object.assign(base,{grade:"A",corrected_text:""});
+  if(mode!=="verify"&&answer.grade==="B"&&model&&skNQCandidateValid_(item,answer.corrected_text)){
+    return Object.assign(base,{grade:"B_pending",corrected_text:String(answer.corrected_text).trim(),
+      candidate_model:model,repair_attempts:attempts+(mode==="repair"?1:0)});
+  }
+  // Failed verification never approves or replaces the draft. An alternate
+  // repair model gets the source and previous feedback on a future tick.
+  const count=attempts+(mode==="repair"||mode==="verify"?1:0);
+  return Object.assign(base,{grade:"C",corrected_text:"",
+    last_candidate:String(last.corrected_text||last.last_candidate||"").slice(0,12000),
+    repair_attempts:count,next_retry_ms:now+(count>=4?0:Math.min(30,Math.max(1,count)*2)*60000)});
+}
 function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
   if(PropertiesService.getScriptProperties()
       .getProperty("SOULKEY_NEXT_ENABLED")!=="yes")
@@ -382,70 +433,64 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
             draft_file_id:draft.id,decisions:{}};
         }
         const decisions=old.decisions||{};
+        const now=Date.now();
         const pending=audits.filter(function(x){
           return x.selected_for_ai&&!x.hard_errors.length&&
-            ["A","B_verified","B_editorial","C"].indexOf(
-              String((decisions[String(x.id)]||{}).grade||""))<0;
+            !["A","B_verified","B_editorial","C","B_pending"].includes(String((decisions[String(x.id)]||{}).grade||""));
         });
-        if(!pending.length){
-          // A "C" (or hard-error) is not a completed QA. Explicitly expose
-          // it so watchdogs/operators do not mistake "no pending" for passed.
+        const repairs=audits.filter(function(x){
+          return x.selected_for_ai&&!x.hard_errors.length&&skNQRepairEligible_(decisions[String(x.id)],now);
+        });
+        if(!pending.length&&!repairs.length){
           const summary=skNQSummary_(audits,decisions);
           if(summary.state!=="approved_risk_based"){
-            blockers.push({task:lesson.task,lang:lang,
-              blocked_ids:summary.blocked_segment_ids||[]});
+            blockers.push({task:lesson.task,lang:lang,blocked_ids:summary.blocked_segment_ids||[]});
           }
           continue;
         }
-        const byEnglish={};
+        const byEnglish={},byDraft={};
         lesson.segments.forEach(function(x){byEnglish[String(x.id)]=x;});
-        const byDraft={};
         draft.draft.segments.forEach(function(x){byDraft[String(x.id)]=x;});
-        const selected=pending.slice(0,6).map(function(x){
+        // Initial review and correction verification are separate model calls.
+        // Group only candidates from the same producer to guarantee independence.
+        const first=repairs.find(function(x){const d=decisions[String(x.id)]||{};return d.grade==="B_pending"&&d.candidate_model&&d.corrected_text;});
+        const mode=first?"verify":pending.length?"initial":"repair";
+        const producer=first?String(decisions[String(first.id)].candidate_model):"";
+        const batch=mode==="initial"?pending:mode==="verify"?repairs.filter(function(x){
+          const d=decisions[String(x.id)]||{};return d.grade==="B_pending"&&d.candidate_model===producer;
+        }):repairs.filter(function(x){
+          const d=decisions[String(x.id)]||{};return d.grade==="C"||!d.candidate_model;
+        });
+        if(!batch.length)continue;
+        const selected=batch.slice(0,mode==="initial"?6:3).map(function(x){
           const before=decisions[String(x.id)]||{};
           return {id:x.id,source:byEnglish[String(x.id)].text,
-            target:before.grade==="B_pending"?
-              before.corrected_text:byDraft[String(x.id)].text,
-            verifying_correction:before.grade==="B_pending",
-            risk_flags:x.risk_flags,glossary:x.glossary};
+            target:mode==="verify"?before.corrected_text:byDraft[String(x.id)].text,
+            previous_feedback:mode==="repair"?String(before.reason||""):"",
+            previous_candidate:mode==="repair"?String(before.last_candidate||before.corrected_text||""):"",
+            verifying_correction:mode==="verify",risk_flags:x.risk_flags,glossary:x.glossary};
         });
         let reviewed;
-        // Advance before the request, so a 503 or timeout cannot monopolize QA.
         if(!focusTask&&!focusLang)props.setProperty(cursorKey,lanes[i].key);
-        try{reviewed=skNQCall_(lang,selected);}catch(e){
+        try{
+          reviewed=skNQCall_(lang,selected,mode==="verify"?{exclude_model:producer}:
+            mode==="repair"?{repair:true,preferred_model:"gemini-3.1-flash-lite"}:{});
+        }catch(e){
           old.last_error=String(e&&e.message||e).slice(0,180);
           old.updated_at=soulkeyNextNow_();
-          writeTextFile_(lesson.folder,name,JSON.stringify(old,null,2),
-            "application/json");
+          writeTextFile_(lesson.folder,name,JSON.stringify(old,null,2),"application/json");
           return {ok:false,task:lesson.task,lang:lang,error:old.last_error};
         }
+        const inputs={};selected.forEach(function(x){inputs[String(x.id)]=x;});
         reviewed.forEach(function(answer){
-          const key=String(answer.id),last=decisions[key]||{};
-          if(last.grade==="B_pending"){
-            decisions[key]=answer.grade==="A"?
-              {grade:"B_verified",reason:last.reason,
-                corrected_text:last.corrected_text}:
-              {grade:"C",reason:"Correction verification failed: "+
-                String(answer.reason||"").slice(0,350),corrected_text:""};
-          }else if(answer.grade==="B"){
-            decisions[key]={grade:"B_pending",
-              reason:String(answer.reason||"").slice(0,500),
-              corrected_text:String(answer.corrected_text||"").trim()};
-          }else{
-            decisions[key]={grade:answer.grade,
-              reason:String(answer.reason||"").slice(0,500),
-              corrected_text:""};
-          }
-        });
-        reviewed.forEach(function(answer){
-          const decision=decisions[String(answer.id)];
-          if(decision && answer.review_model)decision.review_model=answer.review_model;
+          const key=String(answer.id);
+          decisions[key]=skNQRepairDecision_(decisions[key],inputs[key],answer,mode,Date.now());
         });
         old.review_models=Array.from(new Set(Object.values(decisions).map(function(x){return x.review_model;}).filter(Boolean)));
         const summary=skNQSummary_(audits,decisions);
         old.decisions=decisions;old.summary=summary;old.state=summary.state;
         old.audits=audits;old.review_scope=summary.review_scope;
-        old.version="native-google-sheets-gemma4-v1";
+        old.version="native-google-sheets-auto-repair-v2";
         old.updated_at=soulkeyNextNow_();old.last_error="";
         writeTextFile_(lesson.folder,name,JSON.stringify(old,null,2),
           "application/json");
@@ -454,7 +499,7 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
           progress:summary.model_reviewed_pass+"/"+summary.model_review_required};
     }
     return {ok:true,reviewed:0,
-      reason:blockers.length?"blocked_requires_review":"no_pending_risk_qa",
+      reason:blockers.length?"qa_recovery_pending_or_exhausted":"no_pending_risk_qa",
       blockers:blockers.slice(0,12)};
   }finally{lock.releaseLock();}
 }

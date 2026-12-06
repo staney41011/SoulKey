@@ -866,13 +866,8 @@ function doPost(e) {
     }
 
     if (action === "native_manual_review_save") {
-      return postMessage_(soulkeyStudioManualCorrection_({
-        task_id:String((e&&e.parameter&&e.parameter.task_id)||""),
-        lang:String((e&&e.parameter&&e.parameter.lang)||""),
-        segment_id:String((e&&e.parameter&&e.parameter.segment_id)||""),
-        corrected_text:String((e&&e.parameter&&e.parameter.corrected_text)||""),
-        revision_key:String((e&&e.parameter&&e.parameter.revision_key)||"")
-      }));
+      return postMessage_({source:"soulkey-bridge",type:"native_manual_review_result",
+        ok:false,error:"foreign_language_review_is_automated"});
     }
     if (action === "glossary_upsert") {
       const term=soulkeyStudioGlossaryUpsert_({

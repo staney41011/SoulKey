@@ -1,0 +1,24 @@
+const fs=require("fs"),vm=require("vm"),assert=require("node:assert/strict");
+const q=fs.readFileSync(__dirname+"/NativeQuality.gs","utf8");
+const ctx=vm.createContext({});
+vm.runInContext(q.slice(q.indexOf("function skNQRepairEligible_("),q.indexOf("function soulkeyNextQAOneBatch_(")),ctx);
+const item={source:"Cultivate sincerely and keep the promise.",target:"ฝึกฝนด้วยความจริงใจ",glossary:[{locked:true,target:"คำมั่น"}]};
+const c=ctx.skNQRepairDecision_({},item,{grade:"C",reason:"missing promise",review_model:"gemma"},"initial",0);
+assert.equal(c.grade,"C");assert(ctx.skNQRepairEligible_(c,120000));
+const repair=ctx.skNQRepairDecision_(c,item,{grade:"B",corrected_text:"บำเพ็ญด้วยความจริงใจและรักษาคำมั่น",review_model:"gemini"},"repair",60000);
+assert.equal(repair.grade,"B_pending");assert.equal(repair.candidate_model,"gemini");
+const same=ctx.skNQRepairDecision_(repair,item,{grade:"A",review_model:"gemini"},"verify",60000);
+assert.equal(same.grade,"C");assert.equal(same.corrected_text,"");
+const passed=ctx.skNQRepairDecision_(repair,item,{grade:"A",review_model:"gemma"},"verify",60000);
+assert.equal(passed.grade,"B_verified");assert.equal(passed.verified_model,"gemma");
+const bad=ctx.skNQRepairDecision_(c,item,{grade:"B",corrected_text:"no locked term",review_model:"gemini"},"repair",60000);
+assert.equal(bad.grade,"C");assert(!ctx.skNQRepairEligible_({grade:"C",repair_attempts:4},1e9));
+assert(ctx.skNQRepairEligible_({grade:"B_pending",candidate_model:"gemini",repair_attempts:4},1e9));
+assert.equal(ctx.skNQRepairDecision_(c,item,{grade:"A",review_model:"gemini"},"repair",0).grade,"C");
+const responses=[503],models=[];
+const api=vm.createContext({SK_NEXT_QA_MODEL:"gemma",PropertiesService:{getScriptProperties:()=>({getProperty:()=>"test"})},
+ UrlFetchApp:{fetch:url=>{models.push(url);const code=responses.shift();return {getResponseCode:()=>code,getContentText:()=>""}}}});
+vm.runInContext(q.slice(q.indexOf("function skNQCall_("),q.indexOf("function skNQSummary_(")),api);
+assert.throws(()=>api.skNQCall_("th",[{id:1}],{exclude_model:"gemini-3.1-flash-lite"}),/independent_qa_retry_http_503/);
+assert.equal(models.length,1);
+console.log("AUTONOMOUS_QA_REPAIR_INDEPENDENT_VERIFICATION_AND_NO_UNSAFE_APPROVAL_OK");
