@@ -305,6 +305,9 @@ def main():
             int(task["period"]),
             task["lesson"],
         )
+        latest = find_task(sheets, args.task_id)
+        if not latest or any(latest[k] != task[k] for k in ("youtube_url", "period", "lesson")):
+            raise RuntimeError("中央課程來源已變更，禁止寫入舊逐字稿")
         for key, name in [
             ("json", "segments.json"),
             ("txt", "zh-TW.txt"),

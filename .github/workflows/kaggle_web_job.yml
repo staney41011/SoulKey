@@ -38,13 +38,13 @@ permissions:
 # Kaggle GPU ASR remains isolated from both.
 # queue: max prevents newer runs silently canceling older pending lessons.
 concurrency:
-  group: ${{ (inputs.stage == 'en' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && format('soulkey-github-en-{0}', inputs.task_id)) || (inputs.stage == 'sheet_qa' && format('soulkey-github-sheets-qa-{0}', inputs.task_id)) || (inputs.stage == 'pilot_tts' && format('soulkey-github-sheets-tts-{0}', inputs.task_id)) || (inputs.stage == 'tts' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-github-tts') || (inputs.stage == 'multi' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-github-multi') || 'soulkey-kaggle-web-worker' }}
+  group: ${{ (inputs.stage == 'zh' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && format('soulkey-github-zh-{0}', inputs.task_id)) || (inputs.stage == 'en' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && format('soulkey-github-en-{0}', inputs.task_id)) || (inputs.stage == 'sheet_qa' && format('soulkey-github-sheets-qa-{0}', inputs.task_id)) || (inputs.stage == 'pilot_tts' && format('soulkey-github-sheets-tts-{0}', inputs.task_id)) || (inputs.stage == 'tts' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-github-tts') || (inputs.stage == 'multi' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-github-multi') || 'soulkey-kaggle-web-worker' }}
   queue: max
   cancel-in-progress: false
 
 jobs:
   launch:
-    if: ${{ (inputs.stage != 'en' && inputs.stage != 'multi' && inputs.stage != 'tts' && inputs.stage != 'pilot_tts' && inputs.stage != 'sheet_qa') || vars.SOULKEY_CPU_WORKER_ENABLED == 'false' }}
+    if: ${{ (inputs.stage != 'zh' && inputs.stage != 'en' && inputs.stage != 'multi' && inputs.stage != 'tts' && inputs.stage != 'pilot_tts' && inputs.stage != 'sheet_qa') || vars.SOULKEY_CPU_WORKER_ENABLED == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -267,17 +267,29 @@ jobs:
             echo "============================================================"
 
             ATTEMPT_STARTED_AT="$(date +%s)"
+            PUSH_LOG="$(mktemp)"
+            PUSH_RC=0
             if [[ "$STAGE" == "batch" ]]; then
               echo "Launching Kaggle batch with NvidiaTeslaT4 accelerator; timeout=14400s"
-              kaggle kernels push -p "$DIR" --accelerator NvidiaTeslaT4 -t 14400
+              timeout 120s kaggle kernels push -p "$DIR" --accelerator NvidiaTeslaT4 -t 14400 >"$PUSH_LOG" 2>&1 || PUSH_RC=$?
             elif [[ "$STAGE" =~ ^(zh|asr)$ ]]; then
               echo "Launching Kaggle with NvidiaTeslaT4 accelerator; timeout=7200s"
-              kaggle kernels push -p "$DIR" --accelerator NvidiaTeslaT4 -t 7200
+              timeout 120s kaggle kernels push -p "$DIR" --accelerator NvidiaTeslaT4 -t 7200 >"$PUSH_LOG" 2>&1 || PUSH_RC=$?
             else
               echo "Launching Kaggle without accelerator; timeout=3600s"
-              kaggle kernels push -p "$DIR" -t 3600
+              timeout 120s kaggle kernels push -p "$DIR" -t 3600 >"$PUSH_LOG" 2>&1 || PUSH_RC=$?
             fi
 
+            cat "$PUSH_LOG"
+            # Kaggle CLI may return 0 despite a rejected push. Never poll the
+            # previous kernel's queued/complete status after a rejected request.
+            if [[ "$PUSH_RC" != "0" ]] || grep -Eqi 'kernel push error|maximum batch GPU session count|quota exceeded|too many sessions|resource exhausted' "$PUSH_LOG"; then
+              rm -f "$PUSH_LOG"
+              echo "::error title=Kaggle launch rejected::No new worker was accepted; stop instead of polling an old kernel."
+              FINAL_STATUS="ERROR"
+              break
+            fi
+            rm -f "$PUSH_LOG"
             ATTEMPT_STATUS="UNKNOWN"
             if [[ "$STAGE" == "batch" ]]; then
               POLL_LIMIT=1440
@@ -421,9 +433,9 @@ jobs:
 
   cpu:
     # Only API translation and TTS: they do not need Kaggle or CUDA.
-    if: ${{ (inputs.stage == 'en' || inputs.stage == 'multi' || inputs.stage == 'tts' || inputs.stage == 'pilot_tts' || inputs.stage == 'sheet_qa') && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' }}
+    if: ${{ (inputs.stage == 'zh' || inputs.stage == 'en' || inputs.stage == 'multi' || inputs.stage == 'tts' || inputs.stage == 'pilot_tts' || inputs.stage == 'sheet_qa') && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.stage == 'en' && 45 || 300 }}
+    timeout-minutes: ${{ inputs.stage == 'zh' && 90 || inputs.stage == 'en' && 45 || 300 }}
     permissions:
       # CPU Worker can mirror checkpoints with short-lived Actions token.
       contents: write
@@ -498,6 +510,7 @@ jobs:
           JOB_RUNTIME_NONCE: ${{ inputs.runtime_nonce }}
           JOB_BRIDGE_URL: ${{ inputs.bridge_url }}
           SOULKEY_REPO_DIR: ${{ github.workspace }}
+          SOULKEY_ZH_API_ONLY: ${{ inputs.stage == 'zh' && '1' || '0' }}
           SOULKEY_TTS_WORKDIR: ${{ runner.temp }}/soulkey-tts-workdir
           SOULKEY_GEMINI_MULTI_WORKDIR: ${{ runner.temp }}/soulkey-multi-workdir
           # Never sent to Apps Script or printed in logs.

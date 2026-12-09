@@ -406,6 +406,9 @@ def main():
 
         if args.stage == "en" and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "en"):
             raise RuntimeError("中央英文任務識別不符，停止執行")
+        zh_api_only = args.stage == "zh" and os.getenv("SOULKEY_ZH_API_ONLY") == "1"
+        if zh_api_only and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "zh"):
+            raise RuntimeError("中央中文任務識別不符，停止執行")
         google_token = str(runtime.get("google_access_token") or "").strip()
         if not google_token:
             raise RuntimeError("Bridge 沒有提供 Google access token")
@@ -487,7 +490,7 @@ def main():
         requirements_file = (
             system_dir / "requirements-gemini.txt"
             if (
-                (args.stage in gemini_only_stages or args.stage == "tts")
+                (args.stage in gemini_only_stages or args.stage == "tts" or zh_api_only)
             )
             or (
                 args.stage == "finish"
@@ -543,8 +546,7 @@ def main():
                     "Taiwan-Breeze ASR 失敗，且沒有 GEMINI_API_KEY 可作來源備援。"
                 )
             print(
-                "[ASR] Taiwan-Breeze 失敗；"
-                "改用 Gemini YouTube understanding 作來源備援。",
+                "[ASR] 使用 Gemini YouTube understanding（不依賴 GPU）。",
                 flush=True,
             )
             run([
@@ -563,6 +565,8 @@ def main():
                 ])
                 return "Gemini"
             except subprocess.CalledProcessError as exc:
+                if zh_api_only:
+                    raise RuntimeError("Gemini 中文校稿失敗；CPU 路徑不會啟動本地 GPU 校稿") from exc
                 print(
                     "[POLISH] Gemini 校稿失敗；"
                     "改用 Kaggle 本地 Qwen3-4B 校稿，不等待 API 額度。"
@@ -764,23 +768,31 @@ def main():
                 )
             except RuntimeError as missing_asr:
                 print(f"[ASR] 既有逐字稿缺失：{missing_asr}", flush=True)
-                try:
-                    run_taiwan_breeze_asr()
-                except Exception as exc:
-                    print(
-                        f"[ASR] Taiwan-Breeze 主流程失敗："
-                        f"{type(exc).__name__}: {exc}",
-                        flush=True,
-                    )
+                if zh_api_only:
                     run_gemini_source_fallback()
+                else:
+                    try:
+                        run_taiwan_breeze_asr()
+                    except Exception as exc:
+                        print(
+                            f"[ASR] Taiwan-Breeze 主流程失敗："
+                            f"{type(exc).__name__}: {exc}",
+                            flush=True,
+                        )
+                        run_gemini_source_fallback()
 
+            if zh_api_only:
+                verify_asr_source_revision()
+                fresh_runtime = fetch_runtime(args.bridge_url, args.runtime_nonce)
+                if fresh_runtime.get("task_id") != args.task_id or fresh_runtime.get("stage") != "zh":
+                    raise RuntimeError("中央中文任務已變更，停止校稿")
             polish_engine = run_polish_with_local_fallback()
             verify_zh_review_outputs()
             report(
                 args.bridge_url,
                 args.runtime_nonce,
                 "needs_review",
-                "Taiwan-Breeze逐字稿 + " + polish_engine +
+                ("Gemini 影片逐字稿 + " if zh_api_only else "中文逐字稿 + ") + polish_engine +
                 " 校稿完成，待人工中文定稿",
             )
             cmd = None
