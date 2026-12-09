@@ -110,11 +110,11 @@ function doPost(e) {
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
       if(nativeSheetsAction){
-        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe","zh_audio_recovery","zh_audio_recovery_status"].indexOf(nativeSheetsAction)<0)
+        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe","zh_audio_recovery","zh_audio_recovery_status","zh_audio_recovery_retire_unstarted"].indexOf(nativeSheetsAction)<0)
           return json_({ok:false,stage:"native_sheets",reason:"invalid_action"});
-        if(nativeSheetsAction==="zh_audio_recovery"||nativeSheetsAction==="zh_audio_recovery_status"){
+        if(nativeSheetsAction==="zh_audio_recovery"||nativeSheetsAction==="zh_audio_recovery_status"||nativeSheetsAction==="zh_audio_recovery_retire_unstarted"){
           const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
-          const result=soulkeyRecoverChineseAudio_(id,nativeSheetsAction==="zh_audio_recovery");
+          const result=soulkeyRecoverChineseAudio_(id,nativeSheetsAction==="zh_audio_recovery",nativeSheetsAction==="zh_audio_recovery_retire_unstarted");
           return json_({ok:result.ok,stage:"native_sheets",mode:nativeSheetsAction,result:result,reason:result.reason});
         }
         if(nativeSheetsAction==="gemini_video_probe"){
@@ -7086,7 +7086,7 @@ function soulkeyRecoveryErrorCategory_(err){
 // This signed recovery route is intentionally confined to the incident period.
 // Inspect fresh authoritative cells and existing files without schema repair,
 // folder creation, manifest overwrite, or automatic resubmission.
-function soulkeyRecoverChineseAudio_(id,apply){
+function soulkeyRecoverChineseAudio_(id,apply,retire){
   const urls={"P265-L02":"https://youtu.be/UhEKKwVYYlA",
     "P265-L03":"https://youtu.be/5UpQfA0yH04",
     "P265-L04":"https://youtu.be/dOz0wc1Ej6g"};
@@ -7110,11 +7110,26 @@ function soulkeyRecoverChineseAudio_(id,apply){
       let j;try{j=JSON.parse(all[k]);}catch(_){return false;}
       return j&&j.task_id===id&&["zh","asr","polish","batch"].includes(j.stage)&&new Date(j.expires_at).getTime()>Date.now();
     });
-    if(active.length)return {ok:false,reason:"active_worker_present",active:active.length,note:phase};
     const leaseKey=dispatchLeaseKey_(id,"zh","","");
+    let orphan=null;
+    if(active.length){
+      const jobs=active.map(function(k){const j=JSON.parse(all[k]);return {
+        stage:j.stage,created_at:j.created_at||"",activated:!!j.activated_at,
+        expires_at:j.expires_at||""};});
+      const note=JSON.stringify(jobs).slice(0,600);
+      if(!retire)return {ok:false,reason:"active_worker_present",active:active.length,note:note};
+      // One narrowly scoped operator-authorized recovery of the orphan from
+      // the 01:05 dispatch incident. Never revoke an activated worker.
+      if(id!=="P265-L04"||active.length!==1||jobs[0].stage!=="zh"||jobs[0].activated||
+        !(Date.parse(jobs[0].created_at)>=Date.parse("2026-12-09T17:05:00Z")&&
+          Date.parse(jobs[0].created_at)<=Date.parse("2026-12-09T17:08:00Z")))
+        return {ok:false,reason:"orphan_not_eligible",active:active.length,note:note};
+      orphan={key:active[0],raw:all[active[0]],leaseRaw:all[leaseKey]||null};
+    }else if(retire)return {ok:false,reason:"no_orphan_to_retire",note:phase};
     if(all[leaseKey]){
       let lease;try{lease=JSON.parse(all[leaseKey]);}catch(_){return {ok:false,reason:"invalid_lease",note:phase};}
-      if(Number(lease.expires_at_ms||0)>Date.now())return {ok:false,reason:"unexpired_dispatch_lease",note:phase};
+      if(orphan&&lease.nonce!==orphan.key.slice(4))return {ok:false,reason:"different_dispatch_lease",note:phase};
+      if(!orphan&&Number(lease.expires_at_ms||0)>Date.now())return {ok:false,reason:"unexpired_dispatch_lease",note:phase};
     }
     if(!String(all.GITHUB_TOKEN||"").trim())return {ok:false,reason:"github_token_missing",note:phase};
     phase="resolve_period_folder";
@@ -7145,6 +7160,28 @@ function soulkeyRecoverChineseAudio_(id,apply){
       return !!cachedFileId_(transcript,name);
     })||cachedFileId_(translation,"en.final.json"))
       return {ok:false,reason:"existing_manuscript_protected",note:phase};
+    if(retire){
+      phase="verify_no_new_github_run";
+      const endpoint="https://api.github.com/repos/"+OWNER+"/"+REPO+
+        "/actions/workflows/"+encodeURIComponent(WORKFLOW_WEB_JOB)+"/runs?per_page=20";
+      const response=UrlFetchApp.fetch(endpoint,{method:"get",muteHttpExceptions:true,headers:{
+        Authorization:"Bearer "+String(all.GITHUB_TOKEN).trim(),Accept:"application/vnd.github+json",
+        "X-GitHub-Api-Version":"2026-03-10"}});
+      if(response.getResponseCode()!==200)return {ok:false,reason:"github_read_unavailable",note:"http_"+response.getResponseCode()};
+      const runs=JSON.parse(response.getContentText()).workflow_runs||[];
+      if(!runs.length||String(runs[0].id)!=="48350092788"||runs.some(function(r){return r.status!=="completed";}))
+        return {ok:false,reason:"github_state_changed_or_active",note:phase};
+      phase="retire_confirmed_unstarted";
+      const lock=LockService.getScriptLock();lock.waitLock(30000);
+      try{
+        if(p.getProperty(orphan.key)!==orphan.raw||
+          (p.getProperty(leaseKey)||null)!==orphan.leaseRaw)
+          return {ok:false,reason:"runtime_changed",note:phase};
+        p.deleteProperty(orphan.key);
+        if(orphan.leaseRaw)p.deleteProperty(leaseKey);
+        return {ok:true,reason:"orphan_retired",retired:1,note:"unstarted_runtime_and_no_new_github_run_verified"};
+      }finally{lock.releaseLock();}
+    }
     if(!apply)return {ok:true,reason:"ready_for_dispatch",active:0,note:"read_only_verified"};
     phase="dispatch";
     // The existing central lease serializes dispatch and runtime activation.
