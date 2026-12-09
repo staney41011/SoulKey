@@ -110,8 +110,13 @@ function doPost(e) {
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
       if(nativeSheetsAction){
-        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe"].indexOf(nativeSheetsAction)<0)
+        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe","zh_audio_recovery"].indexOf(nativeSheetsAction)<0)
           return json_({ok:false,stage:"native_sheets",reason:"invalid_action"});
+        if(nativeSheetsAction==="zh_audio_recovery"){
+          const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
+          const result=soulkeyRecoverChineseAudio_(id);
+          return json_({ok:result.ok,stage:"native_sheets",mode:nativeSheetsAction,result:result,reason:result.reason});
+        }
         if(nativeSheetsAction==="gemini_video_probe"){
           return json_(soulkeyGeminiVideoProbe_());
         }
@@ -7065,4 +7070,32 @@ function soulkeyGeminiVideoProbe_(){
     }
   });
   return {ok:true,stage:"native_sheets",mode:"gemini_video_probe",diagnostics:results};
+}
+
+// Explicit one-course recovery after the diagnosed provider permission failure.
+// No job credentials exposed; the ordinary dispatch lease owns deduplication.
+function soulkeyRecoverChineseAudio_(id){
+  if(id!=="P265-L04")return {ok:false,reason:"outside_incident_scope"};
+  const p=PropertiesService.getScriptProperties(),task=readTasks_().find(function(t){return t.id===id;});
+  if(!task||task.url!=="https://youtu.be/dOz0wc1Ej6g"||task.asr!=="錯誤"||task.zh_review||task.en)
+    return {ok:false,reason:"source_or_manuscript_state_changed"};
+  const folders=lessonFolders_(id);
+  if(readJsonFile_(folders.transcript,"segments.json")||readJsonFile_(folders.transcript,"zh-TW.final.json")||
+     readJsonFile_(folders.transcript,"polish_report.json"))return {ok:false,reason:"existing_manuscript_protected"};
+  const all=p.getProperties();
+  const active=Object.keys(all).filter(function(k){
+    if(k.indexOf("JOB_")!==0)return false;
+    try{
+      const j=JSON.parse(all[k]);
+      return j.task_id===id&&["zh","asr","polish","batch"].includes(j.stage)&&new Date(j.expires_at).getTime()>Date.now();
+    }catch(_){return false;}
+  });
+  if(active.length)return {ok:false,reason:"active_worker_present",active:active.length};
+  const token=String(p.getProperty("GITHUB_TOKEN")||"").trim();
+  if(!token)return {ok:false,reason:"github_token_missing"};
+  const result=dispatchWorkflowIdempotently_(token,id,"zh","","");
+  if(result.ok&&!result.duplicate)appendExecutionStatus_(id,"zh","queued",String(result.workflow_run_id||result.nonce.slice(0,12)),0,
+      "接續授權音訊 CPU 備援","","","","","","");
+  return {ok:!!result.ok,reason:result.ok?(result.duplicate?"already_dispatched":"recovery_dispatched"):"dispatch_failed",
+    workflow_run_id:result.workflow_run_id||null};
 }

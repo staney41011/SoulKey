@@ -116,7 +116,7 @@ def _load_model(model_name: str):
         }
 
         if not Path(model_source).exists():
-            kwargs["download_root"] = "/kaggle/working/translation-model-cache"
+            kwargs["download_root"] = os.getenv("SOULKEY_ASR_CACHE", "/kaggle/working/translation-model-cache")
 
         _MODEL = WhisperModel(model_source, **kwargs)
         _MODEL_KEY = key
@@ -356,11 +356,12 @@ def transcribe_audio(
             flush=True,
         )
 
-    for item in segments:
-        print(
-            f"[ASR] {_plain_time(item['start'])} -> "
-            f"{_plain_time(item['end'])} {item['text']}"
-        )
+    if os.getenv("SOULKEY_ASR_LOG_TEXT", "1") == "1":
+        for item in segments:
+            print(
+                f"[ASR] {_plain_time(item['start'])} -> "
+                f"{_plain_time(item['end'])} {item['text']}"
+            )
 
     # 若模型沒有 word timestamp 或極少數 timestamp 異常，保留最後一道修復。
     # word timestamp 正常時幾乎不會進入此分支。

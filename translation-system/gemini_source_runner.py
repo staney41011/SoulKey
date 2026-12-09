@@ -357,6 +357,10 @@ def main():
         )
         print(f"[ERROR] {type(exc).__name__}: {exc}", file=sys.stderr)
         traceback.print_exc()
+        # Only a provider video-permission rejection permits the source-audio
+        # alternative. Never treat a failed Sheets/Drive/Bridge request as one.
+        if isinstance(exc, GeminiAPIError) and re.search(r"HTTP\s+403\b", str(exc)):
+            return 23
         return 1
 
 

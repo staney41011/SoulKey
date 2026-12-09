@@ -769,7 +769,14 @@ def main():
             except RuntimeError as missing_asr:
                 print(f"[ASR] 既有逐字稿缺失：{missing_asr}", flush=True)
                 if zh_api_only:
-                    run_gemini_source_fallback()
+                    try:
+                        run_gemini_source_fallback()
+                    except subprocess.CalledProcessError as exc:
+                        if exc.returncode != 23:
+                            raise
+                        print("[ASR] Gemini video permission denied; try authorized source audio with CPU Whisper.", flush=True)
+                        run([sys.executable, str(system_dir / "authorized_audio_asr.py"),
+                             "--task-id", args.task_id])
                 else:
                     try:
                         run_taiwan_breeze_asr()
@@ -792,7 +799,7 @@ def main():
                 args.bridge_url,
                 args.runtime_nonce,
                 "needs_review",
-                ("Gemini 影片逐字稿 + " if zh_api_only else "中文逐字稿 + ") + polish_engine +
+                "中文逐字稿 + " + polish_engine +
                 " 校稿完成，待人工中文定稿",
             )
             cmd = None
