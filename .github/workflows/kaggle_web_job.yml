@@ -310,7 +310,6 @@ jobs:
             fi
             echo "Accepted Kaggle notebook version: $VERSION"
             ATTEMPT_STATUS="UNKNOWN"
-            SAW_RUNNING=0
             if [[ "$STAGE" == "batch" ]]; then
               POLL_LIMIT=1440
             else
@@ -320,15 +319,14 @@ jobs:
             for i in $(seq 1 "$POLL_LIMIT"); do
               STATUS="$(timeout 45s kaggle kernels status "$KAGGLE_KERNEL/$VERSION" 2>&1 || true)"
               echo "$STATUS"
-              if echo "$STATUS" | grep -q 'KernelWorkerStatus.RUNNING'; then
-                SAW_RUNNING=1
-              fi
-              if [ "$SAW_RUNNING" = 0 ] && [ "$(( $(date +%s) - ATTEMPT_STARTED_AT ))" -ge 300 ]; then
-                if echo "$STATUS" | grep -q 'KernelWorkerStatus.QUEUED'; then
-                  echo "::error title=Kaggle queue stalled::No GPU allocation after five minutes. Session not confirmed stopped; no resubmit."
-                  ATTEMPT_STATUS="QUEUE_STALLED"
-                  break
+              # A slow allocation is not a failed run. Preserve the accepted
+              # version and its queue position; never resubmit a live session.
+              if echo "$STATUS" | grep -q 'KernelWorkerStatus.QUEUED'; then
+                if (( i % 12 == 0 )); then
+                  echo "Kaggle still queued after $(( $(date +%s) - ATTEMPT_STARTED_AT ))s; retaining accepted version $VERSION."
                 fi
+                sleep 15
+                continue
               fi
 
               if echo "$STATUS" | grep -q 'KernelWorkerStatus.COMPLETE'; then
@@ -345,8 +343,8 @@ jobs:
               # process has already written its fatal top-level error. Poll the
               # live log every ~30s so one failed batch cannot occupy the global
               # SoulKey worker for hours.
-              if (( i % 3 == 0 )); then
-                LIVE_LOG="$(kaggle kernels logs "$KAGGLE_KERNEL" 2>&1 || true)"
+              if (( i % 3 == 0 )) && echo "$STATUS" | grep -q 'KernelWorkerStatus.RUNNING'; then
+                LIVE_LOG="$(timeout 45s kaggle kernels logs "$KAGGLE_KERNEL" 2>&1 || true)"
                 if echo "$LIVE_LOG" | grep -q '\[WEB-WORKER ERROR\]'; then
                   echo "Detected fatal WEB-WORKER error from live Kaggle log."
                   ATTEMPT_STATUS="ERROR"
