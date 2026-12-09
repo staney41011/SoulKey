@@ -110,11 +110,11 @@ function doPost(e) {
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
       if(nativeSheetsAction){
-        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe","zh_audio_recovery"].indexOf(nativeSheetsAction)<0)
+        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe","zh_audio_recovery","zh_audio_recovery_status"].indexOf(nativeSheetsAction)<0)
           return json_({ok:false,stage:"native_sheets",reason:"invalid_action"});
-        if(nativeSheetsAction==="zh_audio_recovery"){
+        if(nativeSheetsAction==="zh_audio_recovery"||nativeSheetsAction==="zh_audio_recovery_status"){
           const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
-          const result=soulkeyRecoverChineseAudio_(id);
+          const result=soulkeyRecoverChineseAudio_(id,nativeSheetsAction==="zh_audio_recovery");
           return json_({ok:result.ok,stage:"native_sheets",mode:nativeSheetsAction,result:result,reason:result.reason});
         }
         if(nativeSheetsAction==="gemini_video_probe"){
@@ -7074,28 +7074,94 @@ function soulkeyGeminiVideoProbe_(){
 
 // Explicit one-course recovery after the diagnosed provider permission failure.
 // No job credentials exposed; the ordinary dispatch lease owns deduplication.
-function soulkeyRecoverChineseAudio_(id){
-  if(id!=="P265-L04")return {ok:false,reason:"outside_incident_scope"};
-  const p=PropertiesService.getScriptProperties(),task=readTasks_().find(function(t){return t.id===id;});
-  if(!task||task.url!=="https://youtu.be/dOz0wc1Ej6g"||task.asr!=="錯誤"||task.zh_review||task.en)
-    return {ok:false,reason:"source_or_manuscript_state_changed"};
-  const folders=lessonFolders_(id);
-  if(readJsonFile_(folders.transcript,"segments.json")||readJsonFile_(folders.transcript,"zh-TW.final.json")||
-     readJsonFile_(folders.transcript,"polish_report.json"))return {ok:false,reason:"existing_manuscript_protected"};
-  const all=p.getProperties();
-  const active=Object.keys(all).filter(function(k){
-    if(k.indexOf("JOB_")!==0)return false;
+function soulkeyRecoveryErrorCategory_(err){
+  const message=String(err&&err.message||err||"");
+  if(/too many times|quota|limit exceeded|service invoked too many/i.test(message))return "service_quota";
+  if(/permission|access denied|not authorized|authorization|權限|存取遭拒/i.test(message))return "permission";
+  if(/timeout|timed out|lock|busy|逾時/i.test(message))return "timeout_or_busy";
+  if(/missing_resource|not found|找不到|does not exist/i.test(message))return "missing_resource";
+  return "unexpected_exception";
+}
+
+// This signed recovery route is intentionally confined to the incident period.
+// Inspect fresh authoritative cells and existing files without schema repair,
+// folder creation, manifest overwrite, or automatic resubmission.
+function soulkeyRecoverChineseAudio_(id,apply){
+  const urls={"P265-L02":"https://youtu.be/UhEKKwVYYlA",
+    "P265-L03":"https://youtu.be/5UpQfA0yH04",
+    "P265-L04":"https://youtu.be/dOz0wc1Ej6g"};
+  if(!Object.prototype.hasOwnProperty.call(urls,id))return {ok:false,reason:"outside_incident_scope"};
+  let phase="read_task";
+  try{
+    const rows=getSheetByName_(TASK_SHEET_NAME).getDataRange().getDisplayValues();
+    const matches=rows.slice(1).filter(function(r){return String(r[0]||"").trim()===id;});
+    if(matches.length!==1)return {ok:false,reason:"task_missing_or_duplicate",note:phase};
+    const row=matches[0],lesson=Number(id.slice(-2));
+    if(String(row[4]||"").trim()!==urls[id]||
+       Number(String(row[1]||"").replace(/[^0-9]/g,""))!==265||
+       Number(String(row[2]||"").replace(/[^0-9]/g,""))!==lesson||
+       String(row[7]||"").trim()!=="錯誤"||
+       String(row[8]||"").trim()||String(row[9]||"").trim())
+      return {ok:false,reason:"source_or_manuscript_state_changed",note:phase};
+    phase="read_runtime";
+    const p=PropertiesService.getScriptProperties(),all=p.getProperties();
+    const active=Object.keys(all).filter(function(k){
+      if(k.indexOf("JOB_")!==0)return false;
+      let j;try{j=JSON.parse(all[k]);}catch(_){return false;}
+      return j&&j.task_id===id&&["zh","asr","polish","batch"].includes(j.stage)&&new Date(j.expires_at).getTime()>Date.now();
+    });
+    if(active.length)return {ok:false,reason:"active_worker_present",active:active.length,note:phase};
+    const leaseKey=dispatchLeaseKey_(id,"zh","","");
+    if(all[leaseKey]){
+      let lease;try{lease=JSON.parse(all[leaseKey]);}catch(_){return {ok:false,reason:"invalid_lease",note:phase};}
+      if(Number(lease.expires_at_ms||0)>Date.now())return {ok:false,reason:"unexpired_dispatch_lease",note:phase};
+    }
+    if(!String(all.GITHUB_TOKEN||"").trim())return {ok:false,reason:"github_token_missing",note:phase};
+    phase="resolve_period_folder";
+    const periodRows=getSheetByName_(PERIOD_SHEET_NAME).getDataRange().getDisplayValues();
+    const periodMatches=periodRows.slice(1).filter(function(r){
+      return Number(String(r[0]||"").replace(/[^0-9]/g,""))===265||
+        Number(String(r[1]||"").replace(/[^0-9]/g,""))===265;
+    });
+    if(periodMatches.length!==1)return {ok:false,reason:"period_missing_or_duplicate",note:phase};
+    const value=String(periodMatches[0][5]||"").trim();
+    const folderMatch=value.match(/\/folders\/([A-Za-z0-9_-]+)/)||value.match(/[?&]id=([A-Za-z0-9_-]+)/)||
+      (/^[A-Za-z0-9_-]{10,}$/.test(value)?[value,value]:null);
+    if(!folderMatch)return {ok:false,reason:"period_folder_missing",note:phase};
+    function uniqueChild(parent,name){
+      const it=parent.getFoldersByName(name);
+      if(!it.hasNext())throw new Error("missing_resource");
+      const folder=it.next();
+      if(it.hasNext())throw new Error("duplicate_folder");
+      return folder;
+    }
+    phase="resolve_lesson_folders";
+    const course=uniqueChild(DriveApp.getFolderById(folderMatch[1]),"01_課程");
+    const folder=uniqueChild(course,String(lesson).padStart(2,"0")+"_第"+lesson+"堂");
+    const transcript=uniqueChild(folder,"01_中文逐字稿");
+    const translation=uniqueChild(folder,"02_翻譯稿");
+    phase="protect_manuscripts";
+    if(["segments.json","zh-TW.final.json","polish_report.json"].some(function(name){
+      return !!cachedFileId_(transcript,name);
+    })||cachedFileId_(translation,"en.final.json"))
+      return {ok:false,reason:"existing_manuscript_protected",note:phase};
+    if(!apply)return {ok:true,reason:"ready_for_dispatch",active:0,note:"read_only_verified"};
+    phase="dispatch";
+    // The existing central lease serializes dispatch and runtime activation.
+    const result=dispatchWorkflowIdempotently_(String(all.GITHUB_TOKEN).trim(),id,"zh","","");
+    if(!result.ok)return {ok:false,reason:"dispatch_failed",note:String(result.error||"unknown").replace(/[^a-z0-9_]/gi,"").slice(0,80)};
+    if(result.duplicate)return {ok:true,reason:"already_dispatched",workflow_run_id:result.workflow_run_id||null};
+    // A failure after an accepted dispatch must never be described as rejected.
+    phase="record_receipt";
     try{
-      const j=JSON.parse(all[k]);
-      return j.task_id===id&&["zh","asr","polish","batch"].includes(j.stage)&&new Date(j.expires_at).getTime()>Date.now();
-    }catch(_){return false;}
-  });
-  if(active.length)return {ok:false,reason:"active_worker_present",active:active.length};
-  const token=String(p.getProperty("GITHUB_TOKEN")||"").trim();
-  if(!token)return {ok:false,reason:"github_token_missing"};
-  const result=dispatchWorkflowIdempotently_(token,id,"zh","","");
-  if(result.ok&&!result.duplicate)appendExecutionStatus_(id,"zh","queued",String(result.workflow_run_id||result.nonce.slice(0,12)),0,
-      "接續授權音訊 CPU 備援","","","","","","");
-  return {ok:!!result.ok,reason:result.ok?(result.duplicate?"already_dispatched":"recovery_dispatched"):"dispatch_failed",
-    workflow_run_id:result.workflow_run_id||null};
+      appendExecutionStatus_(id,"zh","queued",String(result.workflow_run_id||result.nonce.slice(0,12)),0,
+        "恢復 Taiwan-Breeze 主流程","","","","","","");
+    }catch(err){
+      return {ok:true,reason:"dispatched_receipt_write_unconfirmed",workflow_run_id:result.workflow_run_id||null,note:soulkeyRecoveryErrorCategory_(err)};
+    }
+    return {ok:true,reason:"recovery_dispatched",workflow_run_id:result.workflow_run_id||null};
+  }catch(err){
+    return {ok:false,reason:phase==="dispatch"?"dispatch_unconfirmed":"recovery_check_failed",
+      note:phase+":"+soulkeyRecoveryErrorCategory_(err)};
+  }
 }
