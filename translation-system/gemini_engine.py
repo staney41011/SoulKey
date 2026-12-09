@@ -15,7 +15,7 @@ from translation_text_safety import has_spoken_content
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 DEFAULT_TEXT_MODEL = os.getenv("SOULKEY_TEXT_MODEL", "gemma-4-26b-a4b-it")
 DEFAULT_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
-DEFAULT_VIDEO_MODEL = os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.8-flash")
+DEFAULT_VIDEO_MODEL = os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.1-flash-lite")
 
 LANGUAGE_NAMES = {
     "en": "English",

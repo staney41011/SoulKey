@@ -133,7 +133,7 @@ def normalize_transcript(rows):
 def video_model_candidates(primary, configured=None):
     """The second model is a real video-capable Gemini model, not a text-only fallback."""
     configured = configured if configured is not None else os.getenv(
-        "GEMINI_VIDEO_FALLBACK_MODELS", "gemini-3.1-flash-lite"
+        "GEMINI_VIDEO_FALLBACK_MODELS", "gemini-3.8-flash"
     )
     names = [str(primary).strip()]
     names.extend(name.strip() for name in str(configured).split(","))
@@ -167,15 +167,17 @@ def transcribe_youtube_with_model_fallback(client, url, prompt, schema,
                 raise GeminiAPIError("Gemini Video Structured Output 沒有 segments")
             return payload, usage, model
         except GeminiAPIError as exc:
-            if index + 1 >= len(models) or not transient_video_error(exc):
+            permission_rejected = bool(re.search(r"HTTP\s+403\b.*permission_denied", str(exc), flags=re.I | re.S))
+            if index + 1 >= len(models) or not (transient_video_error(exc) or permission_rejected):
                 raise
             print(
                 f"[GEMINI VIDEO] {model} 暫不可用；"
-                f"15 秒後改用備援 {models[index+1]}。",
+                f"改用獨立備援模型 {models[index+1]}。",
                 flush=True
             )
             import time
-            time.sleep(15)
+            if not permission_rejected:
+                time.sleep(15)
     raise RuntimeError("Gemini 影片模型均無法使用")
 
 

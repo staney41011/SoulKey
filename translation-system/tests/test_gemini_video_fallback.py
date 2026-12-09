@@ -78,9 +78,23 @@ class VideoCapacityFallbackTests(unittest.TestCase):
         with self.assertRaisesRegex(GeminiAPIError, "429"):
             transcribe_youtube_with_model_fallback(
                 client, "https://youtu.be/example", "prompt", {},
+                primary="gemini-3.8-flash",
                 fallback_models="gemini-3.1-flash-lite",
             )
         self.assertEqual(len(client.models), 2)
+
+    @patch("time.sleep")
+    def test_video_permission_switches_once_to_distinct_model(self, sleeper):
+        client = FakeVideoClient([
+            GeminiAPIError('HTTP 403: {"error":{"code":"permission_denied"}}'),
+            GeminiAPIError('HTTP 403: {"error":{"code":"permission_denied"}}'),
+        ])
+        with self.assertRaisesRegex(GeminiAPIError, "403"):
+            transcribe_youtube_with_model_fallback(
+                client, "https://youtu.be/example", "prompt", {},
+                primary="gemini-3.1-flash-lite", fallback_models="gemini-3.8-flash")
+        self.assertEqual(client.models, ["gemini-3.1-flash-lite", "gemini-3.8-flash"])
+        sleeper.assert_not_called()
 
     def test_written_transcript_records_real_model(self):
         import json

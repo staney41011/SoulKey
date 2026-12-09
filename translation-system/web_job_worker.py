@@ -768,7 +768,11 @@ def main():
                 )
             except RuntimeError as missing_asr:
                 print(f"[ASR] 既有逐字稿缺失：{missing_asr}", flush=True)
-                if zh_api_only:
+                def source_backup():
+                    fresh = fetch_runtime(args.bridge_url, args.runtime_nonce)
+                    if fresh.get("task_id") != args.task_id or fresh.get("stage") != "zh" or not fresh.get("google_access_token"):
+                        raise RuntimeError("Central authorization changed; refuse ASR fallback")
+                    os.environ["GOOGLE_ACCESS_TOKEN"] = fresh["google_access_token"]
                     try:
                         run_gemini_source_fallback()
                     except subprocess.CalledProcessError as exc:
@@ -777,6 +781,8 @@ def main():
                         print("[ASR] Gemini video permission denied; try authorized source audio with CPU Whisper.", flush=True)
                         run([sys.executable, str(system_dir / "authorized_audio_asr.py"),
                              "--task-id", args.task_id])
+                if zh_api_only:
+                    source_backup()
                 else:
                     try:
                         run_taiwan_breeze_asr()
@@ -786,13 +792,12 @@ def main():
                             f"{type(exc).__name__}: {exc}",
                             flush=True,
                         )
-                        run_gemini_source_fallback()
+                        source_backup()
 
-            if zh_api_only:
-                verify_asr_source_revision()
-                fresh_runtime = fetch_runtime(args.bridge_url, args.runtime_nonce)
-                if fresh_runtime.get("task_id") != args.task_id or fresh_runtime.get("stage") != "zh":
-                    raise RuntimeError("中央中文任務已變更，停止校稿")
+            verify_asr_source_revision()
+            fresh_runtime = fetch_runtime(args.bridge_url, args.runtime_nonce)
+            if fresh_runtime.get("task_id") != args.task_id or fresh_runtime.get("stage") != "zh":
+                raise RuntimeError("中央中文任務已變更，停止校稿")
             polish_engine = run_polish_with_local_fallback()
             verify_zh_review_outputs()
             report(
