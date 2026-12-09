@@ -110,8 +110,13 @@ function doPost(e) {
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
       if(nativeSheetsAction){
-        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02"].indexOf(nativeSheetsAction)<0)
+        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery"].indexOf(nativeSheetsAction)<0)
           return json_({ok:false,stage:"native_sheets",reason:"invalid_action"});
+        if(nativeSheetsAction==="zh_recovery_status"||nativeSheetsAction==="zh_recovery"){
+          const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
+          const result=soulkeyRecoverUnstartedChinese_(id,nativeSheetsAction==="zh_recovery");
+          return json_({ok:result.ok,stage:"native_sheets",mode:nativeSheetsAction,result:result,reason:result.reason});
+        }
         if(nativeSheetsAction==="status"){
             const eligible=readTasks_().filter(function(t){return Number(t.period)>=262;});
             const newest=Math.max.apply(null,eligible.map(function(t){return Number(t.period);}));
@@ -1399,19 +1404,32 @@ function getRuntimeJob_(nonce) {
 
 function activateRuntimeJob_(nonce) {
   const current = getRuntimeJob_(nonce);
-  if (!current || current.activated_at) return current;
+  if (!current || (current.activated_at && current.stage!=="zh")) return current;
 
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     const job = getRuntimeJob_(nonce);
-    if (!job || job.activated_at) return job;
-
+    if (!job) return null;
+    const props=PropertiesService.getScriptProperties();
+    let leaseKey="",lease=null;
+    if(job.stage==="zh"){
+      leaseKey=dispatchLeaseKey_(job.task_id,job.stage,job.lang||"",job.langs||"");
+      try{lease=JSON.parse(props.getProperty(leaseKey)||"null");}catch(_){}
+      // Old queued Kaggle versions must never receive credentials after a
+      // newer dispatch supersedes them or the central task is retired.
+      if(!lease||lease.nonce!==nonce)return null;
+    }
+    if(job.activated_at)return job;
     const now = Date.now();
     job.activated_at = new Date(now).toISOString();
     job.expires_at = new Date(now + ACTIVE_RUNTIME_TTL_MS).toISOString();
     PropertiesService.getScriptProperties()
       .setProperty("JOB_" + nonce, JSON.stringify(job));
+    if(leaseKey){
+      lease.expires_at=job.expires_at;lease.expires_at_ms=new Date(job.expires_at).getTime();
+      props.setProperty(leaseKey,JSON.stringify(lease));
+    }
     return job;
   } finally {
     lock.releaseLock();
@@ -1834,6 +1852,7 @@ function soulkeyAutoAudioReconcile_() {
 
 function workerReport_(nonce, status, message) {
   const job = getRuntimeJob_(nonce);
+  if(job&&job.stage==="zh")return soulkeyChineseReport_(nonce,status,message);
   if (!job) {
     return {
       ok: false,
@@ -1906,6 +1925,88 @@ function workerReport_(nonce, status, message) {
     status: normalized,
     auto_audio: autoAudio
   };
+}
+
+// The Chinese job authorization must be retired as well as the GitHub lease.
+function soulkeyChineseReport_(nonce,status,message){
+  const lock=LockService.getScriptLock();
+  lock.waitLock(30000);
+  try{
+    const job=getRuntimeJob_(nonce);
+    if(!job||job.stage!=="zh")return {ok:false,error:"invalid_or_expired_nonce"};
+    const props=PropertiesService.getScriptProperties();
+    const key=dispatchLeaseKey_(job.task_id,"zh",job.lang||"",job.langs||"");
+    let lease=null;
+    try{lease=JSON.parse(props.getProperty(key)||"null");}catch(_){}
+    if(!lease||lease.nonce!==nonce)return {ok:false,error:"superseded_chinese_job"};
+    const state=String(status||"").trim().toLowerCase();
+    if(!["running","needs_review","done","error"].includes(state))return {ok:false,error:"unsupported_worker_status"};
+    if(state!=="error"&&!job.activated_at)return {ok:false,error:"worker_not_activated"};
+    appendExecutionStatus_(job.task_id,"zh",state,"web-"+nonce.slice(0,12),
+      state==="running"?1:state==="needs_review"?95:state==="done"?100:"",
+      message||"",state==="running"?nowText_():"",state==="running"?"":nowText_(),
+      state==="error"?"web_worker_error":"",state==="error"?message||"":"","","");
+    if(state==="error"&&job.activated_at&&String(message||"").indexOf("Kaggle Kernel 執行失敗")===0){
+      // An outer polling failure is not proof that the actual worker stopped.
+      // Preserve its authorization and lease until its own terminal report or expiry.
+      return {ok:true,task_id:job.task_id,stage:"zh",status:"worker_state_unconfirmed"};
+    }
+    if(state!=="running"){
+      props.deleteProperty("JOB_"+nonce);
+      releaseDispatchLease_(job,nonce);
+    }
+    return {ok:true,task_id:job.task_id,stage:"zh",status:state};
+  }finally{lock.releaseLock();}
+}
+// Explicit recovery for the current incident only. Refuse to touch any
+// started worker, existing manuscript, other course, or changed video.
+function soulkeyRecoverUnstartedChinese_(id,apply){
+  if(id!=="P265-L04")return {ok:false,reason:"outside_incident_scope"};
+  const lock=LockService.getScriptLock();
+  lock.waitLock(30000);
+  const props=PropertiesService.getScriptProperties();
+  let retired=0,valid=0;
+  try{
+    const rows=readTasks_(),task=rows.find(function(t){return t.id===id;});
+    if(!task||task.url!=="https://youtu.be/dOz0wc1Ej6g"||task.asr||task.zh_review||task.en)
+      return {ok:false,reason:"source_or_manuscript_state_changed"};
+    const folders=lessonFolders_(id);
+    if(readJsonFile_(folders.transcript,"segments.json")||readJsonFile_(folders.transcript,"zh-TW.final.json")||
+       readJsonFile_(folders.transcript,"polish_report.json"))
+      return {ok:false,reason:"existing_manuscript_protected"};
+    const markerKey="SOULKEY_ZH_RECOVERY_ONCE_20261209_"+id;
+    if(props.getProperty(markerKey))return {ok:true,reason:"recovery_already_requested"};
+    const all=props.getProperties(),keys=[];
+    Object.keys(all).filter(function(k){return k.indexOf("JOB_")===0;}).forEach(function(k){
+      let j=null;try{j=JSON.parse(all[k]);}catch(_){}
+      if(j&&j.task_id===id&&["zh","asr","polish","batch"].includes(j.stage)){
+        if(j.activated_at&&new Date(j.expires_at).getTime()>Date.now())valid++;
+        else if(!j.activated_at&&j.stage==="zh")keys.push(k);
+        else if(!j.activated_at&&new Date(j.expires_at).getTime()>Date.now())valid++;
+      }
+    });
+    if(valid)return {ok:false,reason:"activated_worker_present",active:valid};
+    if(!apply)return {ok:true,reason:"unstarted_only",retired_candidates:keys.length};
+    if(!keys.length)return {ok:false,reason:"no_unstarted_job_to_retire"};
+    if(!String(props.getProperty("GITHUB_TOKEN")||"").trim())
+      return {ok:false,reason:"github_token_missing"};
+    props.setProperty(markerKey,new Date().toISOString());
+    // Revoke first, under the same lock used to activate a worker.
+    keys.forEach(function(k){
+      const j=JSON.parse(all[k]);props.deleteProperty(k);
+      releaseDispatchLease_(j,k.slice(4));retired++;
+    });
+    if(!retired)return {ok:false,reason:"no_unstarted_job_to_retire"};
+  }finally{lock.releaseLock();}
+  const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
+  if(!token)return {ok:false,reason:"github_token_missing",retired:retired};
+  const response=dispatchWorkflowIdempotently_(token,id,"zh","","");
+  if(response.ok&&!response.duplicate){
+    appendExecutionStatus_(id,"zh","queued",String(response.workflow_run_id||response.nonce.slice(0,12)),
+      0,"已撤銷未啟動舊工作，接續獨立 Gemini 中文辨識","","","","","","");
+  }
+  return {ok:!!response.ok,reason:response.ok?(response.duplicate?"already_dispatched":"recovery_dispatched"):"dispatch_failed",
+    retired:retired,workflow_run_id:response.workflow_run_id||null};
 }
 
 function reviewShareTokenKey_(token) {
@@ -3500,9 +3601,10 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
     if (prior) {
       try {
         const lease = JSON.parse(prior);
-        if (Number(lease.expires_at_ms || 0) > Date.now()) {
-          return {ok: true, duplicate: true};
-        }
+          const oldJob=stage==="zh"?getRuntimeJob_(lease.nonce):null;
+          if ((stage==="zh"&&oldJob) || Number(lease.expires_at_ms || 0) > Date.now()) {
+            return {ok: true, duplicate: true};
+          }
       } catch (_) {}
       properties.deleteProperty(key);
     }
@@ -3521,7 +3623,7 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
       properties.deleteProperty("JOB_" + nonce);
       return dispatch;
     }
-    const expiresAtMs = Date.now() + DISPATCH_DEDUP_TTL_MS;
+    const expiresAtMs = Date.now() + (stage==="zh"?RUNTIME_TTL_MS:DISPATCH_DEDUP_TTL_MS);
     properties.setProperty(key, JSON.stringify({
       nonce: nonce,
       expires_at_ms: expiresAtMs,

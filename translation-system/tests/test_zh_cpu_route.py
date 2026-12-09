@@ -18,7 +18,10 @@ class ChineseCPURoute(unittest.TestCase):
         self.assertIn('fresh_runtime.get("stage") != "zh"', worker)
         self.assertIn("CPU 路徑不會啟動本地 GPU 校稿", worker)
         self.assertIn("maximum batch GPU session count", workflow)
-        self.assertLess(workflow.index("Kaggle launch rejected"), workflow.index('STATUS="$(kaggle kernels status'))
+        self.assertLess(workflow.index("Kaggle launch rejected"), workflow.index('STATUS="$(timeout 45s kaggle kernels status'))
+        self.assertLess(workflow.index("Kaggle worker not idle"), workflow.index("kaggle kernels push -p"))
+        self.assertIn("QUEUE_STALLED", workflow)
+        self.assertIn('$KAGGLE_KERNEL/$VERSION', workflow)
         source = (ROOT / "translation-system/gemini_source_runner.py").read_text(encoding="utf-8")
         self.assertLess(source.index("latest = find_task"), source.index("for key, name in ["))
 if __name__ == "__main__":

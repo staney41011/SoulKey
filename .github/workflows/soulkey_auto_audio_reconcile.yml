@@ -110,7 +110,7 @@ jobs:
                   "result":{k:details.get(k) for k in
                     ("ok","reason","note","lessons","active_lessons",
                      "seeded","requests","translated","failed",
-                     "exported_languages","quota_used")
+                     "exported_languages","quota_used","retired_candidates","retired","active","workflow_run_id")
                     if k in details}},ensure_ascii=False))
               if not value.get("ok"):
                   raise SystemExit("Native Sheets action failed: "+

@@ -266,6 +266,18 @@ jobs:
             echo "Kaggle attempt $ATTEMPT / $MAX_ATTEMPTS"
             echo "============================================================"
 
+            # A GitHub timeout is not a Kaggle cancellation. Never create
+            # another version while the dedicated worker is still active.
+            BEFORE="$(timeout 45s kaggle kernels status "$KAGGLE_KERNEL" 2>&1)" || {
+              echo "::error title=Kaggle status unavailable::No new version submitted."
+              FINAL_STATUS="ERROR"
+              break
+            }
+            if ! echo "$BEFORE" | grep -Eq 'KernelWorkerStatus\.(COMPLETE|ERROR|CANCEL_ACKNOWLEDGED|NEW_SCRIPT)"'; then
+              echo "::error title=Kaggle worker not idle::Existing session must reach a confirmed terminal state; no new version submitted."
+              FINAL_STATUS="ERROR"
+              break
+            fi
             ATTEMPT_STARTED_AT="$(date +%s)"
             PUSH_LOG="$(mktemp)"
             PUSH_RC=0
@@ -289,8 +301,16 @@ jobs:
               FINAL_STATUS="ERROR"
               break
             fi
+            VERSION="$(sed -nE 's/.*Kernel version ([0-9]+) successfully pushed.*/\1/p' "$PUSH_LOG" | tail -1)"
             rm -f "$PUSH_LOG"
+            if [[ ! "$VERSION" =~ ^[0-9]+$ ]]; then
+              echo "::error title=Kaggle receipt unconfirmed::No version receipt; do not retry."
+              FINAL_STATUS="ERROR"
+              break
+            fi
+            echo "Accepted Kaggle notebook version: $VERSION"
             ATTEMPT_STATUS="UNKNOWN"
+            SAW_RUNNING=0
             if [[ "$STAGE" == "batch" ]]; then
               POLL_LIMIT=1440
             else
@@ -298,15 +318,25 @@ jobs:
             fi
 
             for i in $(seq 1 "$POLL_LIMIT"); do
-              STATUS="$(kaggle kernels status "$KAGGLE_KERNEL" 2>&1 || true)"
+              STATUS="$(timeout 45s kaggle kernels status "$KAGGLE_KERNEL/$VERSION" 2>&1 || true)"
               echo "$STATUS"
+              if echo "$STATUS" | grep -q 'KernelWorkerStatus.RUNNING'; then
+                SAW_RUNNING=1
+              fi
+              if [ "$SAW_RUNNING" = 0 ] && [ "$(( $(date +%s) - ATTEMPT_STARTED_AT ))" -ge 300 ]; then
+                if echo "$STATUS" | grep -q 'KernelWorkerStatus.QUEUED'; then
+                  echo "::error title=Kaggle queue stalled::No GPU allocation after five minutes. Session not confirmed stopped; no resubmit."
+                  ATTEMPT_STATUS="QUEUE_STALLED"
+                  break
+                fi
+              fi
 
-              if echo "$STATUS" | grep -Eqi 'complete|completed'; then
+              if echo "$STATUS" | grep -q 'KernelWorkerStatus.COMPLETE'; then
                 ATTEMPT_STATUS="COMPLETE"
                 break
               fi
 
-              if echo "$STATUS" | grep -Eqi 'error|failed|failure|cancel'; then
+              if echo "$STATUS" | grep -Eq 'KernelWorkerStatus\.(ERROR|CANCEL_ACKNOWLEDGED)'; then
                 ATTEMPT_STATUS="ERROR"
                 break
               fi
@@ -332,6 +362,17 @@ jobs:
               break
             fi
 
+            # Never retry a session whose terminal state is not established.
+            if [ "$ATTEMPT_STATUS" != "ERROR" ]; then
+              FINAL_STATUS="$ATTEMPT_STATUS"
+              break
+            fi
+            TERMINAL="$(timeout 45s kaggle kernels status "$KAGGLE_KERNEL/$VERSION" 2>&1 || true)"
+            if ! echo "$TERMINAL" | grep -Eq 'KernelWorkerStatus\.(ERROR|CANCEL_ACKNOWLEDGED)"'; then
+              echo "::error title=Kaggle session not terminal::No retry."
+              FINAL_STATUS="ERROR"
+              break
+            fi
             # Kaggle sometimes accepts the T4 request but still starts a CPU-only
             # session. Inspect only the kernel log; never download the whole
             # output bundle just to detect this error.
