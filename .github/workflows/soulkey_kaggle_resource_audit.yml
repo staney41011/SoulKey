@@ -1,0 +1,47 @@
+﻿name: SoulKey Kaggle Resource Read-only Audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install official Kaggle CLI
+        run: python -m pip install -q --upgrade kaggle
+      - name: Inspect accelerator quota and notebook states
+        shell: bash
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo '=== ACCELERATOR QUOTA ==='
+          timeout 45s kaggle quota || echo 'QUOTA_QUERY_UNAVAILABLE'
+          echo '=== OWN NOTEBOOK STATUS ==='
+          python - <<'PY'
+          import csv, io, subprocess, concurrent.futures, re
+          def run(args, seconds=35):
+              try:
+                  p=subprocess.run(args, text=True, capture_output=True, timeout=seconds)
+                  return p.returncode,p.stdout.strip()
+              except subprocess.TimeoutExpired:
+                  return 124,""
+          code,raw=run(["kaggle","kernels","list","--mine","--sort-by","dateRun","--page-size","100","-v"])
+          refs=[]
+          if code==0:
+              for row in csv.DictReader(io.StringIO(raw)):
+                  ref=row.get("ref","")
+                  if re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+",ref):
+                      refs.append(ref)
+          print("OWN_NOTEBOOKS_RETURNED",len(refs),flush=True)
+          refs=list(dict.fromkeys(["cwlmrcsir/soulkey-gpu-worker"]+refs))
+          def status(ref):
+              code,raw=run(["kaggle","kernels","status",ref])
+              m=re.search(r'KernelWorkerStatus\.([A-Z_]+)',raw)
+              return ref, m.group(1) if m else "UNKNOWN", code
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              for ref,state,code in pool.map(status,refs):
+                  print("NOTEBOOK_STATUS",ref,state,code,flush=True)
+          PY
+
