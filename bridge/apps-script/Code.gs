@@ -110,8 +110,11 @@ function doPost(e) {
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
       if(nativeSheetsAction){
-        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery"].indexOf(nativeSheetsAction)<0)
+        if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe"].indexOf(nativeSheetsAction)<0)
           return json_({ok:false,stage:"native_sheets",reason:"invalid_action"});
+        if(nativeSheetsAction==="gemini_video_probe"){
+          return json_(soulkeyGeminiVideoProbe_());
+        }
         if(nativeSheetsAction==="zh_recovery_status"||nativeSheetsAction==="zh_recovery"){
           const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
           const result=soulkeyRecoverUnstartedChinese_(id,nativeSheetsAction==="zh_recovery");
@@ -7010,4 +7013,56 @@ function json_(payload) {
   return ContentService
     .createTextOutput(JSON.stringify(payload))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+// Fixed-case diagnostic on the SAME key and endpoint used by the production worker.
+// Never log source content or credentials. No task mutations, no retries.
+function soulkeyGeminiVideoProbe_(){
+  const p=PropertiesService.getScriptProperties();
+  const key=String(p.getProperty("GEMINI_API_KEY")||"").trim();
+  if(!key)return {ok:false,stage:"native_sheets",mode:"gemini_video_probe",reason:"key_missing"};
+  const rows=readTasks_(),current=rows.find(function(t){return t.id==="P265-L04";}),
+    previous=rows.find(function(t){return t.id==="P264-L04";});
+  if(!current||!previous||current.url!=="https://youtu.be/dOz0wc1Ej6g"||
+     previous.url!=="https://youtu.be/yRPxFRBQ1gE")
+    return {ok:false,stage:"native_sheets",mode:"gemini_video_probe",reason:"source_changed"};
+  const tests=[{name:"text",url:""},{name:"official_sample",url:"https://www.youtube.com/watch?v=9hE5-98ZeCg"},
+    {name:"previous_course",url:previous.url},{name:"current_course",url:current.url}];
+  const models=["gemini-3.8-flash","gemini-3.1-flash-lite"];
+  const schema={type:"object",properties:{result:{type:"string"}},required:["result"]};
+  const results=[];
+  models.forEach(function(model){
+    const requests=tests.map(function(t){
+      const prompt=t.url?"Describe only the first 5 seconds of the video's visible or audible content in one short sentence. Do not transcribe the lesson.":"Return the word OK in the result field.";
+      const input=t.url?[{type:"video",uri:t.url},{type:"text",text:prompt}]:[{type:"text",text:prompt}];
+      return {url:"https://generativelanguage.googleapis.com/v1beta/interactions",method:"post",contentType:"application/json",
+        headers:{"x-goog-api-key":key},muteHttpExceptions:true,
+        payload:JSON.stringify({model:model,input:input,response_format:{type:"text",mime_type:"application/json",schema:schema},
+          generation_config:{thinking_level:"low",max_output_tokens:128}})};
+    });
+    try{
+      const start=Date.now();
+      const responses=UrlFetchApp.fetchAll(requests);
+      responses.forEach(function(r,i){
+        let body={};try{body=JSON.parse(r.getContentText());}catch(_){}
+        const code=r.getResponseCode();
+        let hasResult=false;
+        (body.steps||[]).forEach(function(step){
+          if(step.type!=="model_output")return;
+          (step.content||[]).forEach(function(c){
+            if(c.type==="text"){try{hasResult=hasResult||!!JSON.parse(c.text).result;}catch(_){}}
+          });
+        });
+        const e=body.error||{};
+        results.push({model:model,test:tests[i].name,http:code,interaction_status:body.status||"",
+          structured_result:hasResult,error_status:String(e.status||e.code||"").slice(0,80),
+          error_message:String(e.message||"").replace(/https?:[^\s]+/g,"[url]").slice(0,180),
+          batch_seconds:Math.round((Date.now()-start)/1000)});
+      });
+    }catch(e){
+      // The entire batch failed to return. Do not retry or label individual requests as failed HTTP.
+      tests.forEach(function(t){results.push({model:model,test:t.name,http:null,structured_result:false,error_status:"transport_unconfirmed"});});
+    }
+  });
+  return {ok:true,stage:"native_sheets",mode:"gemini_video_probe",diagnostics:results};
 }
