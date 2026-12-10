@@ -562,6 +562,8 @@ jobs:
           JOB_BRIDGE_URL: ${{ inputs.bridge_url }}
           SOULKEY_REPO_DIR: ${{ github.workspace }}
           SOULKEY_ZH_API_ONLY: ${{ inputs.stage == 'zh' && '1' || '0' }}
+          SOULKEY_SUPADATA_ENABLED: ${{ inputs.stage == 'en' && inputs.lang == 'cc-refresh' && vars.SOULKEY_SUPADATA_ENABLED == 'true' && 'true' || 'false' }}
+          SUPADATA_API_KEY: ${{ inputs.stage == 'en' && inputs.lang == 'cc-refresh' && vars.SOULKEY_SUPADATA_ENABLED == 'true' && secrets.SUPADATA_API_KEY || '' }}
           SOULKEY_ZH_AI_POLISH_ENABLED: ${{ vars.SOULKEY_ZH_AI_POLISH_ENABLED || 'false' }}
           SOULKEY_TTS_WORKDIR: ${{ runner.temp }}/soulkey-tts-workdir
           SOULKEY_GEMINI_MULTI_WORKDIR: ${{ runner.temp }}/soulkey-multi-workdir

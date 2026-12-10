@@ -1,4 +1,5 @@
 import argparse
+import os
 import json
 import re
 import sys
@@ -139,6 +140,29 @@ def main():
         raise RuntimeError("任務缺少期數或堂次")
     if not task["youtube_url"]:
         raise RuntimeError("任務缺少 YouTube URL")
+
+    if args.refresh_english_review and os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true":
+        from supadata_cc_handoff import prepare_native_cc
+        from web_job_worker import fetch_runtime
+        def authorize():
+            fresh=fetch_runtime(os.environ["SOULKEY_BRIDGE_URL"],os.environ["SOULKEY_RUNTIME_NONCE"])
+            if fresh.get("task_id")!=args.task_id or fresh.get("stage")!="en" or not fresh.get("google_access_token"):
+                raise RuntimeError("central_english_authorization_changed")
+            os.environ["GOOGLE_ACCESS_TOKEN"]=fresh["google_access_token"]
+            matching=[row for row in read_values(sheets,SPREADSHEET_ID,TASK_SHEET_RANGE)
+                      if row and str(row[0]).strip()==args.task_id]
+            if len(matching)!=1 or len(matching[0])<10:
+                raise RuntimeError("central_caption_task_not_unique")
+            row=matching[0]
+            if (str(row[4]).strip()!=task["youtube_url"] or str(row[8]).strip()!="完成" or
+                    str(row[9]).strip()=="完成" or digits(row[1])!=task["period"] or
+                    str(row[2]).strip()!=task["lesson"]):
+                raise RuntimeError("central_caption_source_or_approval_changed")
+        folders=resolve_lesson_folders(drive,sheets,task["period"],task["lesson"])
+        qa,matched,total=prepare_native_cc(drive,sheets,task,folders,authorize)
+        # English review reads the verified Drive youtube.en.json directly.
+        print("[SUPADATA NATIVE CC] "+json.dumps(qa)+" aligned="+str(matched)+"/"+str(total),flush=True)
+        return 0
 
     run_id = new_run_id(args.task_id, "cc")
     mark_running(

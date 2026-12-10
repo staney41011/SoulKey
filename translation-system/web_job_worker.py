@@ -1172,8 +1172,14 @@ def main():
                     print("[CC] Optional provider setup incomplete; trying direct caption paths: "
                           + type(exc).__name__, flush=True)
 
-            cc_obtained = run_english_cc_attempts(
-                cmd, run, prepare_cc_providers, refresh_cc_runtime)
+            if os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true":
+                refresh_cc_runtime()
+                run(cmd)
+                cmd=None
+                cc_obtained=True
+            else:
+                cc_obtained = run_english_cc_attempts(
+                    cmd, run, prepare_cc_providers, refresh_cc_runtime)
             if not cc_obtained:
                 # Only the explicit caption-unavailable exit can trigger AI.
                 # No fallback on a network/Drive write failure or a killed worker.
