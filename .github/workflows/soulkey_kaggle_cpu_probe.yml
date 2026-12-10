@@ -1,0 +1,74 @@
+name: SoulKey Kaggle CPU Model Probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-kaggle-cpu-model-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Submit isolated private CPU-only diagnostic
+        id: probe
+        shell: bash
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python -m pip install -q kaggle==2.2.5 kagglesdk==0.1.38
+          REF="cwlmrcsir/soulkey-cpu-probe-${GITHUB_RUN_ID}"
+          DIR="$(mktemp -d)"
+          export REF DIR
+          python - <<'PY'
+          import json,os,pathlib
+          root=pathlib.Path(os.environ["DIR"])
+          (root/"kernel-metadata.json").write_text(json.dumps({
+            "id":os.environ["REF"],"title":"SoulKey CPU Probe "+os.environ["GITHUB_RUN_ID"],
+            "code_file":"probe.py","language":"python","kernel_type":"script",
+            "is_private":True,"enable_gpu":False,"enable_tpu":False,"enable_internet":True,
+            "dataset_sources":[],"competition_sources":[],"kernel_sources":["cwlmrcsir/translate-system"]
+          }))
+          (root/"probe.py").write_text("""import os, pathlib, subprocess, sys, time
+          print("CPU_CONTAINER_STARTED",flush=True)
+          print("CPU_COUNT",os.cpu_count(),flush=True)
+          models=list(pathlib.Path("/kaggle/input").rglob("taiwan-breeze-asr-26/model.bin"))
+          if not models:
+              raise RuntimeError("PERSISTENT_MODEL_NOT_FOUND")
+          print("PERSISTENT_MODEL_FOUND",models[0].stat().st_size,flush=True)
+          subprocess.run([sys.executable,"-m","pip","install","-q","faster-whisper","av>=11,<19"],check=True,timeout=300)
+          import ctranslate2
+          from faster_whisper import WhisperModel
+          started=time.monotonic()
+          model=WhisperModel(str(models[0].parent),device="cpu",compute_type="int8",cpu_threads=min(4,os.cpu_count() or 1))
+          print("CPU_BREEZE_MODEL_LOADED",round(time.monotonic()-started,2),flush=True)
+          # Synthetic silence only; no course source or production credentials.
+          import numpy as np
+          segments,info=model.transcribe(np.zeros(16000*5,dtype=np.float32),language="zh",vad_filter=True)
+          print("CPU_INFERENCE_SMOKE_OK",len(list(segments)),flush=True)
+          """)
+          PY
+          PUSH="$(timeout 120s kaggle kernels push -p "$DIR" -t 900 2>&1)" || { echo "$PUSH"; exit 1; }
+          echo "$PUSH"
+          VERSION="$(printf '%s\n' "$PUSH" | sed -nE 's/.*Kernel version ([0-9]+) successfully pushed.*/\1/p' | tail -1)"
+          [[ "$VERSION" =~ ^[0-9]+$ ]]
+          echo "Accepted diagnostic: $REF/$VERSION"
+          for i in $(seq 1 90); do
+            STATUS="$(timeout 30s kaggle kernels status "$REF/$VERSION" 2>&1 || true)"
+            echo "$STATUS"
+            if grep -q 'KernelWorkerStatus.COMPLETE' <<<"$STATUS"; then
+              LOG="$(timeout 45s kaggle kernels logs "$REF" 2>&1)"
+              echo "$LOG"
+              grep -q CPU_INFERENCE_SMOKE_OK <<<"$LOG"
+              exit
+            fi
+            if grep -Eq 'KernelWorkerStatus\.(ERROR|CANCEL_ACKNOWLEDGED)' <<<"$STATUS"; then
+              timeout 45s kaggle kernels logs "$REF" || true
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "Diagnostic session remains nonterminal; no resubmission."
+          exit 1
