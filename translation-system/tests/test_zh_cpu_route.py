@@ -14,6 +14,10 @@ class ChineseCPURoute(unittest.TestCase):
         self.assertIn("inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE == 'true'", workflow)
         self.assertIn("inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE != 'true'", workflow)
         self.assertIn("source_backup()", worker)
+        # The explicit API-only lane is opt-in; normal GPU jobs fail closed.
+        gpu_branch = worker.split("if zh_api_only:\n                    source_backup()", 1)[1].split("verify_asr_source_revision()", 1)[0]
+        self.assertNotIn("source_backup()", gpu_branch)
+        self.assertIn("raise", gpu_branch)
         self.assertIn("SOULKEY_ZH_API_ONLY", workflow)
         self.assertIn("if zh_api_only:", worker)
         self.assertIn("or zh_api_only", worker)
@@ -22,7 +26,8 @@ class ChineseCPURoute(unittest.TestCase):
         self.assertIn("maximum batch GPU session count", workflow)
         self.assertLess(workflow.index("Kaggle launch rejected"), workflow.index('STATUS="$(timeout 45s kaggle kernels status'))
         self.assertLess(workflow.index("Kaggle worker not idle"), workflow.index("kaggle kernels push -p"))
-        self.assertIn("QUEUE_STALLED", workflow)
+        self.assertNotIn('ATTEMPT_STATUS="QUEUE_STALLED"', workflow)
+        self.assertIn("retaining accepted version", workflow)
         self.assertIn('$KAGGLE_KERNEL/$VERSION', workflow)
         source = (ROOT / "translation-system/gemini_source_runner.py").read_text(encoding="utf-8")
         self.assertLess(source.index("latest = find_task"), source.index("for key, name in ["))
