@@ -61,7 +61,7 @@ jobs:
               except Exception as e:
                   print("PROBE",label,type(e).__name__,flush=True)
                   return 0
-          targets={"P265-L04":"dOz0wc1Ej6g","P265-L01":"4UKZH-C0Cq4","P264-L04":"yRPxFRBQ1gE"}
+          targets={"P265-L04":"dOz0wc1Ej6g","P265-L01":"opp0r819AMo","P264-L04":"yRPxFRBQ1gE"}
           target=os.environ.get("PROBE_TARGET")
           if target in targets:
               status=call(target,"https://youtu.be/"+targets[target] if target=="P264-L04" else "https://www.youtube.com/watch?v="+targets[target])
