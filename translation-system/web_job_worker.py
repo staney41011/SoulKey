@@ -541,7 +541,7 @@ def main():
             ])
 
         def run_gemini_source_fallback():
-            if not gemini_api_key:
+            if not gemini_api_key and not zh_api_only:
                 raise RuntimeError(
                     "Taiwan-Breeze ASR 失敗，且沒有 GEMINI_API_KEY 可作來源備援。"
                 )
@@ -601,6 +601,20 @@ def main():
                 raise RuntimeError("Control sheet task has no YouTube URL")
 
             folders = resolve_lesson_folders(drive, sheets, int(row[1]), str(row[2]))
+            # Registered sources are bound to stable course identity and exact
+            # video ID. Do not reuse a manuscript if its registered source changes.
+            if args.task_id in {"P265-L01","P265-L02","P265-L03","P265-L04"}:
+                from tempfile import TemporaryDirectory
+                from drive_source_registry import resolve_registered_link, link_fingerprint
+                from source_revision import _read_json
+                link=resolve_registered_link(sheets,{"course_uid":row[20] if len(row)>20 else "",
+                                                    "youtube_url":url})
+                with TemporaryDirectory(prefix="soulkey-drive-revision-") as tmp:
+                    artifact=_read_json(drive,folders["transcript"],"segments.json",tmp) or {}
+                stored=(artifact.get("quality") or {}).get("drive_file_fingerprint","")
+                if stored or link:
+                    if not stored or not link or stored!=link_fingerprint(link):
+                        raise RuntimeError("registered_drive_source_changed; existing manuscript protected")
             prepared = [False]
 
             def comparison_download(source_url, destination):

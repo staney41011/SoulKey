@@ -60,10 +60,11 @@ def pad_row(row, length=20):
 
 
 def row_to_task(raw, sheet_row):
-    row = pad_row(raw, 20)
+    row = pad_row(raw, 21)
     return {
         "sheet_row": sheet_row,
         "task_id": str(row[COL["task_id"]] or "").strip(),
+        "course_uid": str(row[COL["course_uid"]] or "").strip(),
         "period": digits(row[COL["period"]]),
         "lesson": str(row[COL["lesson"]] or "").strip(),
         "youtube_url": str(row[COL["youtube_url"]] or "").strip(),
@@ -321,7 +322,20 @@ def main():
             raise RuntimeError("central_task_missing")
         folders=resolve_lesson_folders(drive,sheets,int(task["period"]),task["lesson"])
         protect_new_source(task,folders,drive)
-        video_id,duration,duration_basis=verified_source_duration(task,folders,drive)
+        from modal_source_adapter import modal_enabled
+        from drive_source_registry import resolve_registered_link
+        from source_revision import video_id as parse_youtube_id
+        task["drive_source_url"]=resolve_registered_link(sheets,task)
+        if task["drive_source_url"]:
+            if not modal_enabled(args.task_id):
+                raise RuntimeError("registered_drive_source_requires_modal")
+            video_id=parse_youtube_id(task["youtube_url"])
+            if not video_id:
+                raise RuntimeError("invalid_source_video_id")
+            duration=None
+            duration_basis="owner_registered_drive_audio"
+        else:
+            video_id,duration,duration_basis=verified_source_duration(task,folders,drive)
     else:
         mark_running(
             args.task_id,
@@ -339,7 +353,7 @@ def main():
         )
     try:
         api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
-        if not api_key:
+        if not api_key and not task.get("drive_source_url"):
             api_key = get_secret("GEMINI_API_KEY")
 
         glossary = get_glossary_terms(sheets)
@@ -361,12 +375,14 @@ def main():
 {json.dumps(glossary, ensure_ascii=False)}
 """
 
-        client = GeminiClient(
-            api_key=api_key,
-            text_model=DEFAULT_VIDEO_MODEL,
-            max_attempts=4,
-            timeout=240,
-        )
+        client = None
+        if not task.get("drive_source_url"):
+            client = GeminiClient(
+                api_key=api_key,
+                text_model=DEFAULT_VIDEO_MODEL,
+                max_attempts=4,
+                timeout=240,
+            )
 
         source="gemini_youtube"
         quality=None
@@ -374,7 +390,7 @@ def main():
         segments=None
         if safe:
             from zh_source_quality import native_cc, validate_coverage
-            rows,language,generated=native_cc(video_id)
+            rows,language,generated=([], "", False) if task.get("drive_source_url") else native_cc(video_id)
             if rows:
                 try:
                     candidate=normalize_transcript(rows)
@@ -395,8 +411,12 @@ def main():
                     selected_model="shooding/taiwan-breeze-asr-26"
                     source="modal_taiwan_breeze"
                 except SourceUnavailable:
+                    if task.get("drive_source_url"):
+                        raise
                     print("[ASR] Authorized source unavailable; try independent Gemini video API",flush=True)
         if segments is None:
+            if task.get("drive_source_url"):
+                raise RuntimeError("registered_drive_source_failed_no_youtube_fallback")
             parsed, usage, selected_model = transcribe_youtube_with_model_fallback(
                 client, task["youtube_url"], prompt, TRANSCRIPT_SCHEMA,
                 validator=(lambda rows: validate_coverage(normalize_transcript(rows),duration)) if safe else None,
@@ -424,6 +444,8 @@ def main():
             raise RuntimeError("中央課程來源已變更，禁止寫入舊逐字稿")
         if safe:
             protect_new_source(latest,folders,drive)
+            if resolve_registered_link(sheets,latest)!=task.get("drive_source_url",""):
+                raise RuntimeError("registered_drive_source_changed_before_publish")
         for key, name in [
             ("json", "segments.json"),
             ("txt", "zh-TW.txt"),
