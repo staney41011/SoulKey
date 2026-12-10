@@ -67,7 +67,7 @@ const seedTerms = [
 const WORKFLOW_VERSION = 7;
 
 const workflow = [
-  {key:"zh", label:"中文定稿", short:"中文定稿", hint:"來源 → ASR → AI 校稿 → 人工定稿"},
+  {key:"zh", label:"中文定稿", short:"中文定稿", hint:"來源 → ASR → 品質驗證 → 人工定稿"},
   {key:"en-review", label:"英文定稿", short:"英定稿", hint:"優先 YouTube English CC；無 CC 時中文 → 英文 AI"},
   {key:"multi", label:"各國語言翻譯", short:"多語", hint:"依選擇"},
   {key:"tts", label:"各國語言音檔", short:"音檔", hint:"依選擇"}
@@ -2529,7 +2529,7 @@ function renderTaskDetail(task){
   }else if(isChineseReview){
     document.getElementById("detail-current-body").innerHTML=
       '<div class="stage-message review-ready">'+
-        '<div><b>現在要進行人工中文定稿</b><span>左側查看 ASR 中文逐字稿，右側查看 AI 中文校稿結果；右側可直接修改成最終版本。</span></div>'+
+        '<div><b>現在要進行人工中文定稿</b><span>左側查看 ASR 中文逐字稿，右側為人工編輯稿（若有既有 AI 校稿則保留）；右側可直接修改成最終版本。</span></div>'+
         '<button class="primary" data-open-review-inline="'+escapeHtml(task.id)+'">進入人工中文定稿</button>'+
       '</div>';
   }else if(isEnglishReview){
@@ -5170,7 +5170,7 @@ window.addEventListener("message",event=>{
         const isMissing=String(data.error||"")==="review_files_missing";
         const reason=String(data.message || data.error || "未知錯誤");
         setZhReviewLoadState(
-          isMissing ? "尚未產生中文逐字稿／AI 校稿" : "雲端讀取失敗",
+          isMissing ? "尚未產生中文逐字稿／人工編輯稿" : "雲端讀取失敗",
           "error"
         );
         const editor=document.getElementById("segment-list");

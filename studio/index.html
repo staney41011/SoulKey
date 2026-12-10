@@ -258,8 +258,8 @@
             <p class="eyebrow">GPU POLICY</p>
             <h3>按需啟動，不常駐</h3>
             <div class="policy-list">
-              <div><b>中文定稿</b><span>一次完成來源資訊 → ASR → AI 中文校稿，再回網頁人工定稿</span></div>
-              <div><b>人工中文定稿</b><span>左右對照逐字稿與 AI 校稿結果 → 不使用 GPU</span></div>
+              <div><b>中文定稿</b><span>來源資訊 → ASR → 品質驗證，再回網頁人工定稿</span></div>
+              <div><b>人工中文定稿</b><span>左右對照原始逐字稿與人工編輯稿 → 不使用 GPU</span></div>
               <div><b>各國語言翻譯</b><span>中文定稿後才可執行</span></div>
               <div><b>TTS 音檔</b><span>目前流程先完成多語音檔；影片輸出留待後續階段</span></div>
             </div>
@@ -398,7 +398,7 @@
             <p class="eyebrow">ZH REVIEW</p>
             <h3>人工中文定稿</h3>
             <div class="review-task-context" id="review-task-context">尚未選擇課程任務</div>
-            <p class="muted">來源資訊、ASR 與 AI 中文校稿會一次完成。左側保留逐字稿，右側是 AI 校稿結果；右側可直接修正為最終中文稿。</p>
+            <p class="muted">第265期暫停 AI 中文校稿。來源辨識及品質驗證完成後，左側保留逐字稿，右側是人工編輯稿；可直接修正為最終中文稿。</p>
           </div>
           <div class="toolbar-actions">
             <span class="badge" id="review-load-state">尚未載入</span>
@@ -435,7 +435,7 @@
           <div class="panel-head">
             <div>
               <p class="eyebrow">SIDE BY SIDE</p>
-              <h3>逐字稿／AI 中文校稿對照</h3>
+              <h3>逐字稿／人工編輯稿對照</h3>
             </div>
             <div class="filter-row">
               <button class="chip active" data-filter="all">全部</button>
@@ -445,10 +445,10 @@
           </div>
           <div class="bilingual-head zh-final-head">
             <span>中文逐字稿（ASR 原文・唯讀）</span>
-            <span>AI 中文校稿結果／人工 Final（可修改）</span>
+            <span>人工編輯稿／人工 Final（可修改）</span>
           </div>
           <div id="segment-list" class="segment-list zh-final-list">
-            <div class="empty">完成「中文定稿」的 AI 處理後，這裡會自動顯示左側逐字稿與右側 AI 校稿結果。</div>
+            <div class="empty">完成「中文定稿」的辨識與驗收後，這裡會顯示左側逐字稿與右側人工編輯稿。</div>
           </div>
         </div>
       </section>
@@ -895,6 +895,6 @@
   <script src="./tts-share-message.js?v=20261120-native-current-share"></script>
   <script src="./language-delivery.js?v=20261020-review-preview-v2"></script>
   <script src="./native-pipeline.js?v=20261206-recovery-receipt"></script>
-  <script src="./app-20260923-48.js?v=20261210-drive-source-native"></script>
+  <script src="./app-20260923-48.js?v=20261210-manual-zh-handoff"></script>
 </body>
 </html>

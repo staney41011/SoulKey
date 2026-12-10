@@ -562,6 +562,7 @@ jobs:
           JOB_BRIDGE_URL: ${{ inputs.bridge_url }}
           SOULKEY_REPO_DIR: ${{ github.workspace }}
           SOULKEY_ZH_API_ONLY: ${{ inputs.stage == 'zh' && '1' || '0' }}
+          SOULKEY_ZH_AI_POLISH_ENABLED: ${{ vars.SOULKEY_ZH_AI_POLISH_ENABLED || 'false' }}
           SOULKEY_TTS_WORKDIR: ${{ runner.temp }}/soulkey-tts-workdir
           SOULKEY_GEMINI_MULTI_WORKDIR: ${{ runner.temp }}/soulkey-multi-workdir
           # Never sent to Apps Script or printed in logs.

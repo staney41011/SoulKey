@@ -145,7 +145,7 @@ jobs:
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261210-drive-source-native" in html
+          assert "app-20260923-48.js?v=20261210-manual-zh-handoff" in html
           assert "native-pipeline.js?v=20261206-recovery-receipt" in html
           assert "tts-share-message.js?v=20261120-native-current-share" in html
           assert "id=\"tts-share-copy\"" in html

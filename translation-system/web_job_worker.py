@@ -407,6 +407,9 @@ def main():
         if args.stage == "en" and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "en"):
             raise RuntimeError("中央英文任務識別不符，停止執行")
         zh_api_only = args.stage == "zh" and os.getenv("SOULKEY_ZH_API_ONLY") == "1"
+        from manual_zh_handoff import manual_only
+        skip_zh_ai_polish = manual_only(args.task_id,args.stage,
+                                        os.getenv("SOULKEY_ZH_AI_POLISH_ENABLED","false"))
         if zh_api_only and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "zh"):
             raise RuntimeError("中央中文任務識別不符，停止執行")
         google_token = str(runtime.get("google_access_token") or "").strip()
@@ -430,7 +433,7 @@ def main():
         if gemini_api_key:
             os.environ["GEMINI_API_KEY"] = gemini_api_key
             print("[RUNTIME] Google AI Studio API Key (Gemma 4)：Apps Script 已提供", flush=True)
-        elif needs_gemini and not (
+        elif needs_gemini and not skip_zh_ai_polish and not (
             args.stage == "en" and args.lang == "cc-refresh"
         ):
             raise RuntimeError(
@@ -777,7 +780,7 @@ def main():
                 verify_asr_source_revision()
                 print(
                     "[ASR] Drive 既有 segments.json 驗收通過；"
-                    "這次僅重新執行 AI 中文校稿，不重跑 ASR。",
+                    "這次沿用原逐字稿，不重跑 ASR。",
                     flush=True,
                 )
             except RuntimeError as missing_asr:
@@ -809,15 +812,44 @@ def main():
             fresh_runtime = fetch_runtime(args.bridge_url, args.runtime_nonce)
             if fresh_runtime.get("task_id") != args.task_id or fresh_runtime.get("stage") != "zh":
                 raise RuntimeError("中央中文任務已變更，停止校稿")
-            polish_engine = run_polish_with_local_fallback()
-            verify_zh_review_outputs()
-            report(
-                args.bridge_url,
-                args.runtime_nonce,
-                "needs_review",
-                "中文逐字稿 + " + polish_engine +
-                " 校稿完成，待人工中文定稿",
-            )
+            if skip_zh_ai_polish:
+                from tempfile import TemporaryDirectory
+                from config import SPREADSHEET_ID,TASK_SHEET_RANGE
+                from google_io import build_google_services,read_values
+                from lesson_paths import resolve_lesson_folders
+                from manual_zh_handoff import prepare_manual_review
+                def authorize_manual_handoff():
+                    fresh=fetch_runtime(args.bridge_url,args.runtime_nonce)
+                    if fresh.get("task_id")!=args.task_id or fresh.get("stage")!="zh" or not fresh.get("google_access_token"):
+                        raise RuntimeError("Central authorization changed; refuse manual handoff")
+                    os.environ["GOOGLE_ACCESS_TOKEN"]=fresh["google_access_token"]
+                    verify_asr_source_revision()
+                authorize_manual_handoff()
+                drive,sheets=build_google_services()
+                matches=[r for r in read_values(sheets,SPREADSHEET_ID,TASK_SHEET_RANGE)
+                         if r and str(r[0]).strip()==args.task_id]
+                if len(matches)!=1:
+                    raise RuntimeError("manual_handoff_task_not_unique")
+                row=matches[0]
+                folders=resolve_lesson_folders(drive,sheets,int(row[1]),str(row[2]))
+                with TemporaryDirectory(prefix="soulkey-manual-zh-") as temp:
+                    draft,created=prepare_manual_review(drive,folders["transcript"],args.task_id,
+                                                       temp,authorize_manual_handoff)
+                verify_zh_review_outputs()
+                print("[ZH MANUAL HANDOFF] "+str(len(draft["segments"]))+
+                      " segments; AI polish bypassed; draft_created="+str(created),flush=True)
+                report(args.bridge_url,args.runtime_nonce,"needs_review",
+                       "中文逐字稿驗收通過；暫停 AI 校稿，待人工中文定稿")
+            else:
+                polish_engine = run_polish_with_local_fallback()
+                verify_zh_review_outputs()
+                report(
+                    args.bridge_url,
+                    args.runtime_nonce,
+                    "needs_review",
+                    "中文逐字稿 + " + polish_engine +
+                    " 校稿完成，待人工中文定稿",
+                )
             cmd = None
 
         elif args.stage == "metadata":
