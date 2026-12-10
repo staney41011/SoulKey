@@ -1,0 +1,52 @@
+name: SoulKey Video Clip Quality Probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-video-clip-probe
+  cancel-in-progress: false
+jobs:
+  clip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Read-only bounded video request and timestamp diagnostics
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import json, os, urllib.request, urllib.error, time
+          key=os.environ.get("GEMINI_API_KEY","")
+          if not key: raise SystemExit("Missing key")
+          model="gemini-3.1-flash-lite"
+          start,end=600,780
+          schema={"type":"object","properties":{"segments":{"type":"array","items":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"},"text":{"type":"string"}},"required":["start","end","text"]}}},"required":["segments"]}
+          prompt=("Transcribe every actual spoken Mandarin sentence in traditional Chinese for the supplied 180-second clip. "
+                  "Return literal transcript, not summary. Use elapsed seconds relative to the clip start, NOT original video time, "
+                  "not HHMMSS or minutes. 0 <= start < end <= 180. Split every 10 to 25 seconds at natural pauses. "
+                  "No invented text. If audio unavailable return empty segments.")
+          payload={"model":model,"input":[{"type":"video","uri":"https://www.youtube.com/watch?v=opp0r819AMo","processing":{"type":"static","start_offset":str(start)+"s","end_offset":str(end)+"s"}},{"type":"text","text":prompt}],"response_format":{"type":"text","mime_type":"application/json","schema":schema},"generation_config":{"thinking_level":"low","max_output_tokens":8192}}
+          req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/interactions",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","x-goog-api-key":key})
+          t=time.monotonic()
+          try:
+              with urllib.request.urlopen(req,timeout=180) as r: data=json.load(r)
+          except urllib.error.HTTPError as e:
+              error=json.load(e).get("error",{})
+              print("CLIP_PROBE_HTTP",e.code,str(error.get("message",""))[:240].replace(key,"[redacted]"))
+              raise SystemExit(1)
+          except Exception as e:
+              print("CLIP_PROBE_ERROR",type(e).__name__)
+              raise SystemExit(1)
+          parts=[str(x.get("text") or "") for s in data.get("steps") or [] if s.get("type")=="model_output" for x in s.get("content") or [] if x.get("type")=="text"]
+          try: obj=json.loads(parts[-1])
+          except (ValueError,IndexError):
+              try: obj=json.loads("".join(parts))
+              except ValueError:
+                  print("CLIP_PROBE_INVALID_JSON",data.get("status"),data.get("usage"));raise SystemExit(1)
+          rows=obj.get("segments") or []
+          stats={"model":model,"status":data.get("status"),"seconds":round(time.monotonic()-t,1),"segments":len(rows),"chars":sum(len(str(x.get("text",""))) for x in rows),"first":rows[0].get("start") if rows else None,"last":rows[-1].get("end") if rows else None,"invalid":[[i,x.get("start"),x.get("end")] for i,x in enumerate(rows) if not 0<=float(x.get("start",-1))<float(x.get("end",-1))<=183][:8],"usage":data.get("usage")}
+          print("CLIP_PROBE",json.dumps(stats),flush=True)
+          if data.get("status")!="completed" or not rows or stats["invalid"] or stats["last"]<160: raise SystemExit(1)
+          PY
