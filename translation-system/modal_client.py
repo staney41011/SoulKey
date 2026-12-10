@@ -1,0 +1,70 @@
+"""Private authenticated Modal client for SoulKey P265.
+This is a staging/compute adapter, not a formal Drive publisher."""
+from decimal import Decimal
+from pathlib import Path
+import hashlib
+import json
+import re
+import tempfile
+import wave
+
+APP="soulkey-gpu-worker"
+VOLUME="soulkey-models"
+REV="4fa41c69d0df5ff82a9b38851908ce4123ddc8df"
+
+def validate_input(task_id,wav):
+    if not re.fullmatch(r"P265-L0[1-4]",task_id):
+        raise ValueError("task_outside_authorized_scope")
+    wav=Path(wav)
+    with wave.open(str(wav),"rb") as f:
+        if f.getnchannels()!=1 or f.getframerate()!=16000 or f.getsampwidth()!=2:
+            raise ValueError("source_must_be_16khz_mono_pcm")
+        duration=f.getnframes()/f.getframerate()
+    if not 60<=duration<=3600:
+        raise ValueError("source_duration_out_of_bounds")
+    return duration,hashlib.sha256(wav.read_bytes()).hexdigest()
+
+def check_budget(modal):
+    s=modal.Workspace.from_context().billing.summary()
+    print("MODAL_BUDGET",s.metered_cost,s.billed_cost,flush=True)
+    # Existing pilot safety ceiling, conservatively far below $30 included.
+    # Does not change the owner's workspace spend limit.
+    if s.billed_cost>Decimal("0") or s.metered_cost>Decimal("10"):
+        raise RuntimeError("modal_budget_guard_stop")
+
+def stage_and_transcribe(task_id,wav,glossary,output_dir):
+    import modal
+    wav=Path(wav)
+    duration,digest=validate_input(task_id,wav)
+    check_budget(modal)
+    v=modal.Volume.from_name(VOLUME)
+    rel=f"/pilot-input/{task_id}/{digest}.wav"
+    try:
+        with v.batch_upload(force=False) as batch:
+            batch.put_file(wav,rel)
+    except FileExistsError:
+        # Never replace an existing digest-addressed source.
+        existing=b"".join(v.read_file(rel))
+        if hashlib.sha256(existing).hexdigest()!=digest:
+            raise RuntimeError("existing_staged_source_digest_mismatch")
+    check_budget(modal)
+    f=modal.Function.from_name(APP,"transcribe_staged_audio")
+    result=f.remote(task_id,digest,list(glossary)[:80])
+    expected=f"/models/pilot-output/{task_id}/{digest}"
+    if not result.get("ok") or result.get("task_id")!=task_id or result.get("path")!=expected:
+        raise RuntimeError("modal_result_identity_mismatch")
+    out=Path(output_dir)
+    out.mkdir(parents=True,exist_ok=True)
+    for name in ("segments.json","zh-TW.txt","zh-TW.transcript.txt","zh-TW.srt","provenance.json"):
+        dest=out/name
+        if dest.exists(): raise RuntimeError("existing_local_output_protected")
+        data=b"".join(v.read_file(expected.removeprefix("/models")+"/"+name))
+        if not data: raise RuntimeError("modal_empty_artifact")
+        dest.write_bytes(data)
+    meta=json.loads((out/"provenance.json").read_text())
+    if meta.get("source_sha256")!=digest or meta.get("task_id")!=task_id or meta.get("model_revision")!=REV:
+        raise RuntimeError("modal_provenance_mismatch")
+    data=json.loads((out/"segments.json").read_text())
+    if abs(float(data.get("duration") or 0)-duration)>1:
+        raise RuntimeError("modal_duration_mismatch")
+    return {"task_id":task_id,"source_sha256":digest,"duration":duration,"segments":len(data.get("segments") or [])}

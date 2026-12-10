@@ -386,6 +386,16 @@ def main():
                     print("[CC] verified native Chinese caption coverage",flush=True)
                 except RuntimeError:
                     print("[CC] coverage rejected; using Gemini video API",flush=True)
+        if safe and segments is None:
+            from modal_source_adapter import modal_enabled, transcribe_verified, SourceUnavailable
+            if modal_enabled(args.task_id):
+                print("[ASR] Modal Taiwan-Breeze primary GPU route",flush=True)
+                try:
+                    segments,quality=transcribe_verified(drive,folders,task,duration,glossary)
+                    selected_model="shooding/taiwan-breeze-asr-26"
+                    source="modal_taiwan_breeze"
+                except SourceUnavailable:
+                    print("[ASR] Authorized source unavailable; try independent Gemini video API",flush=True)
         if segments is None:
             parsed, usage, selected_model = transcribe_youtube_with_model_fallback(
                 client, task["youtube_url"], prompt, TRANSCRIPT_SCHEMA,
@@ -426,7 +436,7 @@ def main():
                 upload_or_replace_file(drive,folders["transcript"],outputs[key],name)
 
         note = (
-            f"Gemini YouTube逐字稿完成；{len(segments)}段；"
+            f"Chinese source逐字稿完成；{len(segments)}段；"
             f"model={selected_model}；"
             f"tokens={usage.total_tokens if usage else 0}; source={source}"
         )

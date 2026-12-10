@@ -543,9 +543,16 @@ jobs:
           fi
           ffprobe -version | head -n 1
 
-      - name: Execute CPU translation or safe 2-way parallel TTS
+      - name: Install Modal SDK for enabled Chinese GPU route
+        if: ${{ inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L') && vars.SOULKEY_MODAL_ENABLED == 'true' }}
+        run: python -m pip install --disable-pip-version-check -q 'modal==1.7.0'
+
+      - name: Execute API translation or authorized Modal Chinese ASR
         shell: bash
         env:
+          SOULKEY_MODAL_ENABLED: ${{ inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L') && vars.SOULKEY_MODAL_ENABLED == 'true' && '1' || '0' }}
+          MODAL_TOKEN_ID: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_TOKEN_ID || '' }}
+          MODAL_TOKEN_SECRET: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_TOKEN_SECRET || '' }}
           JOB_TASK_ID: ${{ inputs.task_id }}
           JOB_STAGE: ${{ inputs.stage }}
           JOB_LANGS: ${{ inputs.langs }}

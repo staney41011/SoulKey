@@ -172,7 +172,7 @@ def verify_existing_asr(drive, folders, current_url, workdir, download_audio_fn,
                     artifact = _read_json(drive, folders["transcript"], "segments.json", tmp)
                 except (OSError, ValueError, TypeError):
                     return False, "gemini_transcript_unreadable"
-                if isinstance(artifact, dict) and artifact.get("transcript_source") in ("gemini_youtube", "youtube_native_cc"):
+                if isinstance(artifact, dict) and artifact.get("transcript_source") in ("gemini_youtube", "youtube_native_cc", "modal_taiwan_breeze"):
                     if str(artifact.get("task_id") or "") != str(task_id):
                         return False, "gemini_transcript_task_mismatch"
                     original_id = video_id(artifact.get("youtube_url"))
@@ -185,6 +185,13 @@ def verify_existing_asr(drive, folders, current_url, workdir, download_audio_fn,
                         for seg in segments
                     ):
                         return False, "gemini_transcript_empty"
+                    if artifact.get("transcript_source") == "modal_taiwan_breeze":
+                        quality = artifact.get("quality") or {}
+                        if not re.fullmatch(r"[a-f0-9]{64}",str(quality.get("source_sha256") or "")):
+                            return False, "modal_source_digest_missing"
+                        if quality.get("video_id")!=requested_id or not quality.get("model_revision"):
+                            return False, "modal_source_provenance_missing"
+                        return True, "same_modal_task_and_video"
                     return True, "same_gemini_youtube_task_and_video"
             return False, "no_source_info"
         old_url = str(previous.get("youtube_url") or previous.get("webpage_url") or "").strip()
