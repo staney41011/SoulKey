@@ -2,9 +2,9 @@
 import json
 import tempfile
 from pathlib import Path
-from supadata_native_cc import canonical_video_id,fetch_native_english,validate_rows,NativeCCError
+from supadata_native_cc import canonical_video_id,fetch_native_english,fetch_video_duration,validate_rows,NativeCCError
 
-def prepare_native_cc(drive,sheets,task,folders,authorize):
+def prepare_native_cc(drive,sheets,task,folders,authorize,*,cc_url=None):
     from google_io import find_file,download_drive_file
     from source_revision import _read_json
     from source_video_duration import verified_original_duration
@@ -14,6 +14,8 @@ def prepare_native_cc(drive,sheets,task,folders,authorize):
     translation=folders["translation"]
     transcript=folders["transcript"]
     vid=canonical_video_id(task["youtube_url"])
+    cc_url=cc_url or task["youtube_url"]
+    cc_vid=canonical_video_id(cc_url)
     def protect():
         authorize()
         if any(find_file(drive,translation,n) for n in ("en.final.json","en.review.draft.json","en.json")):
@@ -41,15 +43,35 @@ def prepare_native_cc(drive,sheets,task,folders,authorize):
             duration=quality.get("duration_seconds")
         if not duration:
             raise NativeCCError("verified_duration_required")
+        audio_duration=quality.get("duration_seconds")
+        if audio_duration and abs(float(audio_duration)-float(duration))>3:
+            raise NativeCCError("approved_audio_duration_mismatch")
         existing=_read_json(drive,source,"youtube.en.json",work)
         if existing is not None:
-            if existing.get("video_id")!=vid or not str(existing.get("language","")).lower().startswith("en"):
+            if existing.get("video_id")!=cc_vid or not str(existing.get("language","")).lower().startswith("en"):
                 raise NativeCCError("existing_cc_source_mismatch_protected")
+            if cc_vid!=vid and (existing.get("playback_video_id")!=vid or
+                    existing.get("course_uid")!=task.get("course_uid") or
+                    existing.get("alignment_status")!="cross_source_manual_review_required"):
+                raise NativeCCError("existing_cc_cross_source_proof_missing")
             payload=existing
             qa=validate_rows(payload.get("segments"),duration)
         else:
-            payload=fetch_native_english(task["youtube_url"],duration)
-            qa=payload["qa"]
+            cc_duration=duration
+            if cc_vid!=vid:
+                cc_duration=fetch_video_duration(cc_url)
+                if abs(cc_duration-float(duration))>3:
+                    raise NativeCCError("registered_cc_duration_mismatch")
+            payload=fetch_native_english(cc_url,cc_duration)
+            qa=validate_rows(payload["segments"],duration)
+            payload["qa"]=qa
+            payload["playback_video_id"]=vid
+            payload["cc_source_video_id"]=cc_vid
+            payload["course_uid"]=task.get("course_uid","")
+            payload["cc_video_duration_seconds"]=cc_duration
+            payload["playback_duration_seconds"]=duration
+            payload["alignment_status"]=("cross_source_manual_review_required" if cc_vid!=vid else "same_video_manual_review_required")
+            payload["content_equivalence_verified"]=False
         # Check actual temporal overlap with the approved Chinese manuscript
         # before any cloud caption file is written.
         chinese=final["segments"]
@@ -60,6 +82,10 @@ def prepare_native_cc(drive,sheets,task,folders,authorize):
                 matched+=1
         if matched<max(1,int(len(chinese)*.80)):
             raise NativeCCError("caption_chinese_alignment_insufficient")
+        if existing is None:
+            payload["qa"]["chinese_segment_overlap_count"]=matched
+            payload["qa"]["chinese_segment_count"]=len(chinese)
+            payload["qa"]["content_equivalence_verified"]=False
         protect()
         # Recheck source/final after network request; never overwrite changed
         # artifacts, and never publish a result from a different lesson.
@@ -69,6 +95,7 @@ def prepare_native_cc(drive,sheets,task,folders,authorize):
         path.write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding="utf8")
         write_cc_readable_files_from_json(path,workdir=work,target="en")
         if existing is None:
+            protect()
             create_once(drive,source,path,"youtube.en.json")
         with tempfile.TemporaryDirectory(prefix="soulkey-native-cc-verify-") as verify:
             saved=_read_json(drive,source,"youtube.en.json",verify)

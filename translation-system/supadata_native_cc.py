@@ -91,16 +91,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
 
-def fetch_native_english(url,duration,api_key=None,open_request=None):
-    vid=canonical_video_id(url)
-    if not 60<=_number(duration)<=14400:
-        raise NativeCCError("verified_duration_required")
+def _get_json(endpoint,params,api_key=None,open_request=None):
     key=str(api_key if api_key is not None else os.getenv("SUPADATA_API_KEY","")).strip()
     if not key:
         raise NativeCCError("supadata_api_key_missing")
-    request=urllib.request.Request(ENDPOINT+"?"+urllib.parse.urlencode({
-        "url":"https://www.youtube.com/watch?v="+vid,"lang":"en","text":"false","mode":"native"
-    }),headers={"x-api-key":key,"Accept":"application/json"})
+    request=urllib.request.Request(endpoint+"?"+urllib.parse.urlencode(params),headers={"x-api-key":key,"Accept":"application/json"})
     opener=open_request or urllib.request.build_opener(_NoRedirect()).open
     try:
         with opener(request,timeout=40) as response:
@@ -118,4 +113,27 @@ def fetch_native_english(url,duration,api_key=None,open_request=None):
         payload=json.loads(raw)
     except (UnicodeError,ValueError):
         raise NativeCCError("supadata_invalid_json") from None
+    return payload
+
+def fetch_native_english(url,duration,api_key=None,open_request=None):
+    vid=canonical_video_id(url)
+    if not 60<=_number(duration)<=14400:
+        raise NativeCCError("verified_duration_required")
+    payload=_get_json(ENDPOINT,{"url":"https://www.youtube.com/watch?v="+vid,
+        "lang":"en","text":"false","mode":"native"},api_key,open_request)
     return normalize_response(payload,vid,duration)
+
+def fetch_video_duration(url,api_key=None,open_request=None):
+    vid=canonical_video_id(url)
+    payload=_get_json("https://api.supadata.ai/v1/metadata",{
+        "url":"https://www.youtube.com/watch?v="+vid},api_key,open_request)
+    if (not isinstance(payload,dict) or payload.get("id")!=vid or
+        payload.get("platform")!="youtube" or payload.get("type")!="video"):
+        raise NativeCCError("caption_video_metadata_identity_mismatch")
+    media=payload.get("media")
+    if not isinstance(media,dict):
+        raise NativeCCError("caption_video_metadata_missing")
+    duration=_number(media.get("duration"))
+    if not 60<=duration<=14400:
+        raise NativeCCError("caption_video_duration_invalid")
+    return duration

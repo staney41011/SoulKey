@@ -29,6 +29,13 @@ class NativeCCTest(unittest.TestCase):
              {"url":["https://www.youtube.com/watch?v=4UKZH-C0Cq4"],"lang":["en"],"text":["false"],"mode":["native"]})
         self.assertEqual(data["qa"]["covered_seconds"],120)
         self.assertEqual(opener.call_count,1)
+    def test_metadata_independent_duration_and_identity(self):
+        meta={"id":"4UKZH-C0Cq4","platform":"youtube","type":"video","media":{"duration":1832}}
+        opener=Mock(return_value=Response(json.dumps(meta).encode()))
+        self.assertEqual(fetch_video_duration("https://youtu.be/4UKZH-C0Cq4","key",opener),1832)
+        meta["id"]="opp0r819AMo"
+        with self.assertRaisesRegex(NativeCCError,"identity_mismatch"):
+            fetch_video_duration("https://youtu.be/4UKZH-C0Cq4","key",Mock(return_value=Response(json.dumps(meta).encode())))
     def test_invalid_url_no_request(self):
         for url in ["https://evil.example/4UKZH-C0Cq4","https://example.com/video.mp4",
                     "https://youtube.com.evil.example/watch?v=4UKZH-C0Cq4","http://youtu.be/4UKZH-C0Cq4"]:
@@ -104,6 +111,23 @@ class HandoffTests(unittest.TestCase):
             self.handoff.prepare_native_cc(None,None,self.task,self.folders,Mock())
             fetch.assert_called_once()
             self.create.assert_called_once()
+    def test_cross_source_only_with_matching_metadata(self):
+        self.task["course_uid"]="SKC-000051"
+        url="https://youtu.be/opp0r819AMo"
+        valid=normalize_response(payload(),"opp0r819AMo",120)
+        with patch.object(self.handoff,"fetch_video_duration",return_value=120) as meta,patch.object(self.handoff,"fetch_native_english",return_value=valid) as fetch:
+            self.handoff.prepare_native_cc(None,None,self.task,self.folders,Mock(),cc_url=url)
+            meta.assert_called_once_with(url);fetch.assert_called_once_with(url,120)
+            stored=self.saved[("src","youtube.en.json")]
+            self.assertEqual(stored["playback_video_id"],"4UKZH-C0Cq4")
+            self.assertEqual(stored["video_id"],"opp0r819AMo")
+            self.assertEqual(stored["alignment_status"],"cross_source_manual_review_required")
+            self.assertFalse(stored["content_equivalence_verified"])
+    def test_cross_source_mismatch_no_write(self):
+        with patch.object(self.handoff,"fetch_video_duration",return_value=180),patch.object(self.handoff,"fetch_native_english") as fetch:
+            with self.assertRaisesRegex(NativeCCError,"duration_mismatch"):
+                self.handoff.prepare_native_cc(None,None,self.task,self.folders,Mock(),cc_url="https://youtu.be/opp0r819AMo")
+            fetch.assert_not_called();self.create.assert_not_called()
     def test_http403_or_503_or_partial_no_write(self):
         for failure in ("supadata_http_403","supadata_http_503","caption_incomplete_or_timeline_mismatch"):
             with patch.object(self.handoff,"fetch_native_english",side_effect=NativeCCError(failure)):
@@ -130,4 +154,27 @@ class HandoffTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"revoked"):
                 self.handoff.prepare_native_cc(None,None,self.task,self.folders,Mock(side_effect=[None,RuntimeError("revoked")]))
             self.create.assert_not_called()
+class RegistryTests(unittest.TestCase):
+    def test_registry_exact_uid_and_playback(self):
+        google_io=types.ModuleType("google_io")
+        google_io.read_values=Mock()
+        with patch.dict(sys.modules,{"google_io":google_io}):
+            import cc_source_registry as reg
+            from importlib import reload
+            reload(reg)
+            task={"course_uid":"SKC-000051","youtube_url":"https://youtu.be/opp0r819AMo"}
+            row=["SKC-000051","第265期 第1堂","opp0r819AMo","https://youtu.be/4UKZH-C0Cq4?si=x"]
+            with patch.object(reg,"read_values",return_value=[reg.HEADERS,row]):
+                self.assertEqual(reg.resolve_cc_source(None,task),"https://youtu.be/4UKZH-C0Cq4")
+            with patch.object(reg,"read_values",return_value=[reg.HEADERS,row,row]):
+                with self.assertRaisesRegex(NativeCCError,"duplicate"):
+                    reg.resolve_cc_source(None,task)
+            row[2]="4UKZH-C0Cq4"
+            with patch.object(reg,"read_values",return_value=[reg.HEADERS,row]):
+                with self.assertRaisesRegex(NativeCCError,"playback_changed"):
+                    reg.resolve_cc_source(None,task)
+            with patch.object(reg,"read_values",side_effect=RuntimeError("403")):
+                with self.assertRaisesRegex(RuntimeError,"403"):
+                    reg.resolve_cc_source(None,task)
+
 if __name__=="__main__": unittest.main()

@@ -47,12 +47,13 @@ def pad_row(row, length=20):
 def find_task(sheets, task_id):
     rows = read_values(sheets, SPREADSHEET_ID, TASK_SHEET_RANGE)
     for index, raw in enumerate(rows, start=2):
-        row = pad_row(raw, 20)
+        row = pad_row(raw, 26)
         current = str(row[COL["task_id"]] or "").strip()
         if current != task_id:
             continue
         return {
             "sheet_row": index,
+            "course_uid": str(row[COL["course_uid"]] or "").strip(),
             "task_id": current,
             "period": digits(row[COL["period"]]),
             "lesson": str(row[COL["lesson"]] or "").strip(),
@@ -143,7 +144,9 @@ def main():
 
     if args.refresh_english_review and os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true":
         from supadata_cc_handoff import prepare_native_cc
+        from cc_source_registry import resolve_cc_source
         from web_job_worker import fetch_runtime
+        cc_url=resolve_cc_source(sheets,task)
         def authorize():
             fresh=fetch_runtime(os.environ["SOULKEY_BRIDGE_URL"],os.environ["SOULKEY_RUNTIME_NONCE"])
             if fresh.get("task_id")!=args.task_id or fresh.get("stage")!="en" or not fresh.get("google_access_token"):
@@ -151,15 +154,17 @@ def main():
             os.environ["GOOGLE_ACCESS_TOKEN"]=fresh["google_access_token"]
             matching=[row for row in read_values(sheets,SPREADSHEET_ID,TASK_SHEET_RANGE)
                       if row and str(row[0]).strip()==args.task_id]
-            if len(matching)!=1 or len(matching[0])<10:
+            if len(matching)!=1 or len(matching[0])<21:
                 raise RuntimeError("central_caption_task_not_unique")
             row=matching[0]
             if (str(row[4]).strip()!=task["youtube_url"] or str(row[8]).strip()!="完成" or
-                    str(row[9]).strip()=="完成" or digits(row[1])!=task["period"] or
+                    str(row[9]).strip()=="完成" or str(row[20]).strip()!=task["course_uid"] or digits(row[1])!=task["period"] or
                     str(row[2]).strip()!=task["lesson"]):
                 raise RuntimeError("central_caption_source_or_approval_changed")
+            if resolve_cc_source(sheets,task)!=cc_url:
+                raise RuntimeError("central_cc_registration_changed")
         folders=resolve_lesson_folders(drive,sheets,task["period"],task["lesson"])
-        qa,matched,total=prepare_native_cc(drive,sheets,task,folders,authorize)
+        qa,matched,total=prepare_native_cc(drive,sheets,task,folders,authorize,cc_url=cc_url)
         # English review reads the verified Drive youtube.en.json directly.
         print("[SUPADATA NATIVE CC] "+json.dumps(qa)+" aligned="+str(matched)+"/"+str(total),flush=True)
         return 0
