@@ -143,6 +143,23 @@ class SourceRevisionTest(unittest.TestCase):
                          (False,"gemini_transcript_empty"))
         self.assertEqual(check(None),(False,"no_source_info"))
 
+    def test_modal_provenance_requires_exact_source(self):
+        artifact = {"task_id":"P265-L01","transcript_source":"modal_taiwan_breeze",
+                    "youtube_url":"https://youtu.be/opp0r819AMo",
+                    "segments":[{"text":"source text"}],
+                    "quality":{"source_sha256":"a"*64,"video_id":"opp0r819AMo",
+                               "model_revision":"4fa41c69d0df5ff82a9b38851908ce4123ddc8df"}}
+        def check(data):
+            with patch.object(source_revision,"_read_json",side_effect=[None,data]):
+                return source_revision.verify_existing_asr(
+                    None,{"source":"src","transcript":"transcript"},
+                    "https://youtu.be/opp0r819AMo",Path(self.tmp.name),
+                    lambda *a:self.fail("must not download"),task_id="P265-L01")
+        self.assertEqual(check(artifact),(True,"same_modal_task_and_video"))
+        self.assertEqual(check(dict(artifact,quality={})),(False,"modal_source_digest_missing"))
+        self.assertEqual(check(dict(artifact,quality=dict(artifact["quality"],video_id="wrong"))),
+                         (False,"modal_source_provenance_missing"))
+
     def test_signature_time_shift_rejected(self):
         with tempfile.TemporaryDirectory() as other:
             target = Path(other) / "shifted.wav"
