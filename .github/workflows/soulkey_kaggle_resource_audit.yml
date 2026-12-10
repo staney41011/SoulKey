@@ -20,7 +20,7 @@ jobs:
           timeout 45s kaggle quota || echo 'QUOTA_QUERY_UNAVAILABLE'
           echo '=== OWN NOTEBOOK STATUS ==='
           python - <<'PY'
-          import csv, io, subprocess, concurrent.futures, re
+          import csv, io, subprocess, concurrent.futures, re, importlib.metadata
           def run(args, seconds=35):
               try:
                   p=subprocess.run(args, text=True, capture_output=True, timeout=seconds)
@@ -34,12 +34,19 @@ jobs:
                   ref=row.get("ref","")
                   if re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+",ref):
                       refs.append(ref)
+          for pkg in ("kaggle","kagglesdk"):
+              print("CLI_PACKAGE",pkg,importlib.metadata.version(pkg),flush=True)
           print("OWN_NOTEBOOKS_RETURNED",len(refs),flush=True)
           refs=list(dict.fromkeys(["cwlmrcsir/soulkey-gpu-worker"]+refs))
           def status(ref):
               code,raw=run(["kaggle","kernels","status",ref])
               m=re.search(r'KernelWorkerStatus\.([A-Z_]+)',raw)
               return ref, m.group(1) if m else "UNKNOWN", code
+          for ref in ("cwlmrcsir/soulkey-gpu-worker/212",
+                      "cwlmrcsir/soulkey-gpu-worker/206",
+                      "cwlmrcsir/translate-system"):
+              ref,state,code=status(ref)
+              print("EXACT_VERSION_STATUS",ref,state,code,flush=True)
           with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
               for ref,state,code in pool.map(status,refs):
                   print("NOTEBOOK_STATUS",ref,state,code,flush=True)
