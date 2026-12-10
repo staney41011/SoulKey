@@ -27,3 +27,4 @@ jobs:
           node bridge/apps-script/test_native_audio.js
           node bridge/apps-script/test_unverified_audio_import.js
           node bridge/apps-script/test_apps_script_load_order.js
+          node bridge/apps-script/test_drive_source_editor.js
