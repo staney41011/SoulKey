@@ -442,6 +442,7 @@ def stage_polish(client, drive, sheets, task, folders, glossary_rows, workdir):
                 "engine": "gemma4",
                 "model": client.text_model,
                 "changed_count": result["changed_count"],
+                "structural_qa": result.get("structural_qa",{}),
                 "term_candidates": result["term_candidates"],
                 "source": "segments.json",
                 "source_sha256": source_fingerprint(source_segments),

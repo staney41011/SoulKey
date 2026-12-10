@@ -546,7 +546,7 @@ def main():
                     "Taiwan-Breeze ASR 失敗，且沒有 GEMINI_API_KEY 可作來源備援。"
                 )
             print(
-                "[ASR] 使用 Gemini YouTube understanding（不依賴 GPU）。",
+                "[ASR] 驗證來源並依正式路由選擇 Modal GPU 或影片 API。",
                 flush=True,
             )
             run([

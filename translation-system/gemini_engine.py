@@ -918,32 +918,86 @@ def semantic_polish_zh(
         "若疑似出現資料庫沒有的新專有詞，只放入 term_candidates，不可自行鎖定。"
     )
 
-    for offset in range(0, len(source_segments), chunk_size):
-        batch = source_segments[offset:offset + chunk_size]
+    if len({x["id"] for x in source_segments})!=len(source_segments):
+        raise GeminiAPIError("zh-semantic-polish duplicate source ids")
+    qa_attempts=[]
+    max_extra_requests=max(8,min(48,2*((len(source_segments)+chunk_size-1)//chunk_size)))
+    extra_requests=0
+
+    def request_polish_batch(batch, retry=False):
+        nonlocal extra_requests
+        if retry:
+            extra_requests+=1
+            if extra_requests>max_extra_requests:
+                raise GeminiAPIError("zh-semantic-polish structural retry budget exhausted")
         batch_text = "\n".join(x["text"] for x in batch)
         terms = relevant_glossary(glossary, batch_text, None)
         prompt = (
             "相關專有名詞庫：\n"
             f"{glossary_prompt(terms)}\n\n"
             "逐段校稿並保留 id，不合併、不刪除、不重新排序。\n"
+            + ("前次格式不符。每個 id 僅出現一次，逐一核對原始編號。\n" if retry else "")
             + json.dumps(
                 [{"id": x["id"], "text": x["text"]} for x in batch],
                 ensure_ascii=False,
             )
         )
-        parsed, usage = client.structured(
-            prompt,
-            POLISH_SCHEMA,
-            system_instruction=system,
-            thinking_level="medium",
-        )
-        returned = parsed.get("segments") or []
-        validate_returned_ids(batch, returned, "zh-semantic-polish")
-        by_id = {int(x["id"]): x for x in returned}
+        try:
+            parsed, usage = client.structured(
+                prompt, POLISH_SCHEMA, system_instruction=system,
+                thinking_level="medium",
+            )
+        except GeminiAPIError as exc:
+            # Do not transform auth, quota, server failures into split requests.
+            if "Structured Output" not in str(exc):
+                raise
+            return None,"structured_output"
         total_usage.input_tokens += usage.input_tokens
         total_usage.output_tokens += usage.output_tokens
         total_usage.thought_tokens += usage.thought_tokens
         total_usage.total_tokens += usage.total_tokens
+        returned=parsed.get("segments") if isinstance(parsed,dict) else None
+        if not isinstance(returned,list):
+            return None,"invalid_segment_array"
+        expected=[x["id"] for x in batch]
+        got=[]
+        for row in returned:
+            if (not isinstance(row,dict) or type(row.get("id")) is not int
+                    or not isinstance(row.get("text"),str) or not row["text"].strip()
+                    or not isinstance(row.get("term_candidates"),list)
+                    or type(row.get("changed")) is not bool
+                    or not isinstance(row.get("notes"),str)):
+                return None,"invalid_segment_row"
+            if not all(isinstance(x,str) for x in row["term_candidates"]):
+                return None,"invalid_term_candidates"
+            got.append(row["id"])
+        if sorted(expected)!=sorted(got):
+            return None,"missing_or_duplicate_ids"
+        source_by_id={x["id"]:x for x in batch}
+        if any(has_spoken_content(source_by_id[row["id"]]["text"])
+               and not has_spoken_content(row["text"]) for row in returned):
+            return None,"missing_spoken_content"
+        return returned,""
+
+    def checked_batch(batch, nested=False):
+        returned,issue=request_polish_batch(batch,retry=nested)
+        if returned is not None:
+            return returned
+        qa_attempts.append({"ids":[x["id"] for x in batch],"issue":issue,"action":"retry"})
+        returned,issue=request_polish_batch(batch,retry=True)
+        if returned is not None:
+            return returned
+        if len(batch)==1:
+            raise GeminiAPIError("zh-semantic-polish unrepaired segment "+str(batch[0]["id"])+": "+issue)
+        qa_attempts.append({"ids":[x["id"] for x in batch],"issue":issue,"action":"split"})
+        middle=len(batch)//2
+        return checked_batch(batch[:middle],True)+checked_batch(batch[middle:],True)
+
+    for offset in range(0, len(source_segments), chunk_size):
+        batch = source_segments[offset:offset + chunk_size]
+        returned=checked_batch(batch)
+        validate_returned_ids(batch,returned,"zh-semantic-polish")
+        by_id={int(x["id"]):x for x in returned}
 
         for src in batch:
             row = by_id[src["id"]]
@@ -995,6 +1049,8 @@ def semantic_polish_zh(
             term for x in out for term in x["term_candidates"]
         }),
         "usage": total_usage.__dict__,
+        "structural_qa": {"version":"polish-qa-v1","extra_requests":extra_requests,
+                          "repairs":qa_attempts,"ids_verified":True},
     }
 
 

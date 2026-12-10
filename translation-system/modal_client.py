@@ -39,20 +39,39 @@ def stage_and_transcribe(task_id,wav,glossary,output_dir):
     check_budget(modal)
     v=modal.Volume.from_name(VOLUME)
     rel=f"/pilot-input/{task_id}/{digest}.wav"
-    try:
-        with v.batch_upload(force=False) as batch:
-            batch.put_file(wav,rel)
-    except FileExistsError:
-        # Never replace an existing digest-addressed source.
-        existing=b"".join(v.read_file(rel))
-        if hashlib.sha256(existing).hexdigest()!=digest:
-            raise RuntimeError("existing_staged_source_digest_mismatch")
-    check_budget(modal)
-    f=modal.Function.from_name(APP,"transcribe_staged_audio")
-    result=f.remote(task_id,digest,list(glossary)[:80])
     expected=f"/models/pilot-output/{task_id}/{digest}"
-    if not result.get("ok") or result.get("task_id")!=task_id or result.get("path")!=expected:
-        raise RuntimeError("modal_result_identity_mismatch")
+    prefix=expected.removeprefix("/models")
+    from modal.exception import NotFoundError
+    try:
+        saved_meta=json.loads(b"".join(v.read_file(prefix+"/provenance.json")))
+    except (NotFoundError, FileNotFoundError):
+        # Only a verified absent directory permits compute. Partial existing
+        # output is protected, not re-created or overwritten.
+        try:
+            existing_outputs=v.listdir(prefix)
+        except (NotFoundError, FileNotFoundError):
+            existing_outputs=[]
+        if existing_outputs:
+            raise RuntimeError("incomplete_pilot_output_protected")
+        saved_meta=None
+    if saved_meta is not None:
+        if (saved_meta.get("source_sha256")!=digest or saved_meta.get("task_id")!=task_id
+                or saved_meta.get("model_revision")!=REV):
+            raise RuntimeError("modal_provenance_mismatch")
+        print("[MODAL CACHE] verified source digest; reuse saved output without GPU invocation",flush=True)
+    else:
+        try:
+            with v.batch_upload(force=False) as batch:
+                batch.put_file(wav,rel)
+        except FileExistsError:
+            existing=b"".join(v.read_file(rel))
+            if hashlib.sha256(existing).hexdigest()!=digest:
+                raise RuntimeError("existing_staged_source_digest_mismatch")
+        check_budget(modal)
+        f=modal.Function.from_name(APP,"transcribe_staged_audio")
+        result=f.remote(task_id,digest,list(glossary)[:80])
+        if not result.get("ok") or result.get("task_id")!=task_id or result.get("path")!=expected:
+            raise RuntimeError("modal_result_identity_mismatch")
     out=Path(output_dir)
     out.mkdir(parents=True,exist_ok=True)
     for name in ("segments.json","zh-TW.txt","zh-TW.transcript.txt","zh-TW.srt","provenance.json"):

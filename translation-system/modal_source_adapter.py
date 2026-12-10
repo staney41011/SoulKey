@@ -12,7 +12,7 @@ from pathlib import Path
 from authorized_audio_asr import acquire
 from modal_client import stage_and_transcribe, REV
 from source_revision import video_id
-from zh_source_quality import validate_coverage
+from transcript_qa import prepare_asr_segments
 
 class SourceUnavailable(RuntimeError):
     """Only an unavailable source permits the video API alternative."""
@@ -71,10 +71,8 @@ def transcribe_verified(drive, folders, task, duration, glossary):
         if receipt["task_id"]!=task["task_id"] or abs(receipt["duration"]-actual)>1:
             raise RuntimeError("modal_source_receipt_mismatch")
         data=json.loads((work/"result/segments.json").read_text(encoding="utf-8"))
-        rows=data.get("segments") or []
-        quality=validate_coverage(rows,duration)
-        for i,row in enumerate(rows):
-            row["id"]=i
+        rows,quality=prepare_asr_segments(data.get("segments") or [],duration)
+        print("[TRANSCRIPT QA] "+json.dumps(quality["qa"],ensure_ascii=False),flush=True)
         quality.update(source_sha256=receipt["source_sha256"],
                        model_revision=REV,source_type=kind,video_id=ident)
         if linked:
