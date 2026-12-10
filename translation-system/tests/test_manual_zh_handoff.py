@@ -1,5 +1,6 @@
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch,Mock
@@ -12,6 +13,22 @@ def source():
             "segments":[{"id":i,"start":i*10,"end":(i+1)*10,"text":"原始講課內容保留逐字稿文字"+str(i)} for i in range(12)]}
 
 class ManualHandoff(unittest.TestCase):
+    def setUp(self):
+        # Explicit dependency doubles: CI's pipeline-contract job has no
+        # Google SDK and must never connect to Drive in these tests.
+        modules={}
+        for name,attributes in {
+            "source_revision":("_read_json",),
+            "google_io":("find_file",),
+            "authorized_audio_asr":("create_once",),
+        }.items():
+            module=types.ModuleType(name)
+            for attr in attributes:
+                setattr(module,attr,Mock())
+            modules[name]=module
+        guard=patch.dict(sys.modules,modules)
+        guard.start()
+        self.addCleanup(guard.stop)
     def test_scope_and_restore(self):
         self.assertTrue(manual_only("P265-L01","zh"))
         self.assertFalse(manual_only("P265-L01","zh","true"))
