@@ -46,6 +46,7 @@ def parse_bundle(raw):
 
 def configure():
     if os.getenv("MODAL_TOKEN_ID") and os.getenv("MODAL_TOKEN_SECRET"):
+        os.environ.pop("MODAL_API",None)
         return
     ident,secret=parse_bundle(os.environ.pop("MODAL_API",""))
     os.environ["MODAL_TOKEN_ID"]=ident

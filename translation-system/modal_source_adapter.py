@@ -24,8 +24,11 @@ def modal_enabled(task_id):
 def transcribe_verified(drive, folders, task, duration, glossary):
     if not modal_enabled(task["task_id"]):
         raise RuntimeError("modal_route_not_enabled")
-    if not os.getenv("MODAL_TOKEN_ID") or not os.getenv("MODAL_TOKEN_SECRET"):
-        raise RuntimeError("modal_credentials_not_configured")
+    from modal_auth import configure
+    try:
+        configure()
+    except ValueError:
+        raise RuntimeError("modal_credentials_not_configured") from None
     ident=video_id(task["youtube_url"])
     if not ident:
         raise RuntimeError("invalid_source_video_id")

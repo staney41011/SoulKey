@@ -551,6 +551,7 @@ jobs:
         shell: bash
         env:
           SOULKEY_MODAL_ENABLED: ${{ inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L') && vars.SOULKEY_MODAL_ENABLED == 'true' && '1' || '0' }}
+          MODAL_API: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_API || '' }}
           MODAL_TOKEN_ID: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_TOKEN_ID || '' }}
           MODAL_TOKEN_SECRET: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_TOKEN_SECRET || '' }}
           JOB_TASK_ID: ${{ inputs.task_id }}
