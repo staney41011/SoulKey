@@ -792,7 +792,9 @@ def main():
                             f"{type(exc).__name__}: {exc}",
                             flush=True,
                         )
-                        source_backup()
+                        # A formal GPU job must not silently move to a slower
+                        # CPU or alternate source transcription path.
+                        raise
 
             verify_asr_source_revision()
             fresh_runtime = fetch_runtime(args.bridge_url, args.runtime_nonce)
