@@ -9,6 +9,13 @@ on:
           - gemini-3.8-flash
           - gemini-3.1-flash-lite
         default: gemini-3.8-flash
+      target:
+        description: Select control and all courses or fourth course only
+        type: choice
+        options:
+          - all
+          - P265-L04
+        default: all
 permissions:
   contents: read
 concurrency:
@@ -19,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     env:
+      PROBE_TARGET: ${{ inputs.target }}
       PROBE_MODEL: ${{ inputs.model }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
@@ -51,6 +59,10 @@ jobs:
               except Exception as e:
                   print("PROBE",label,type(e).__name__,flush=True)
                   return 0
+          if os.environ.get("PROBE_TARGET")=="P265-L04":
+              status=call("P265-L04","https://www.youtube.com/watch?v=dOz0wc1Ej6g")
+              if status!=200: raise SystemExit("Course probe not successful")
+              raise SystemExit(0)
           # Control request isolates API authentication from video permissions.
           if call("text_control") != 200: raise SystemExit("Text control failed; stop")
           result=call("official_public_control","https://www.youtube.com/watch?v=9hE5-98ZeCg")
