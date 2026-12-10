@@ -129,6 +129,7 @@ jobs:
           node bridge/apps-script/test_classroom_playback_copy.js
           node bridge/apps-script/test_apps_script_load_order.js
           node bridge/apps-script/test_drive_source_editor.js
+          node bridge/apps-script/test_cc_source_editor.js
           node bridge/apps-script/test_p262_readiness.js
           node bridge/apps-script/test_default_six_languages.js
           node bridge/apps-script/test_auto_zh_on_create.js
@@ -145,7 +146,7 @@ jobs:
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261210-manual-zh-handoff" in html
+          assert "app-20260923-48.js?v=20261211-cc-source-editor" in html
           assert "native-pipeline.js?v=20261206-recovery-receipt" in html
           assert "tts-share-message.js?v=20261120-native-current-share" in html
           assert "id=\"tts-share-copy\"" in html

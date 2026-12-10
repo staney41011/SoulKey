@@ -13,6 +13,7 @@ const STATUS_POLL_MS = 30000;
 const REQUIRED_BRIDGE_PROTOCOL = 9;
 let bridgeProtocolVersion = 0;
 let bridgeDriveSourceEditor=false;
+let bridgeCcSourceEditor=false;
 const REVIEW_CACHE_BASE = String(cfg.reviewCacheBaseUrl || "https://raw.githubusercontent.com/staney41011/SoulKey/main/studio-review-cache").replace(/\/$/,"");
 const ZH_RENDER_BATCH = 80;
 let bridgeClientReady = false;
@@ -2943,6 +2944,7 @@ function driveSourceRequest(i,action,fields){
   return true;
 }
 function refreshDriveSourceEditor(){
+  refreshCcSourceEditor();
   resetDriveSourceEditor();
   const period=Number(document.getElementById("period").value);
   const state=document.getElementById("drive-source-state");
@@ -2990,6 +2992,7 @@ function receiveDriveSourceResult(data){
 }
 document.getElementById("drive-source-refresh").addEventListener("click",refreshDriveSourceEditor);
 document.getElementById("period").addEventListener("input",resetDriveSourceEditor);
+document.getElementById("period").addEventListener("input",resetCcSourceEditor);
 document.getElementById("period").addEventListener("change",refreshDriveSourceEditor);
 for(let i=1;i<=4;i++){
   document.getElementById("drive-source-save-"+i).addEventListener("click",()=>{
@@ -3009,6 +3012,74 @@ for(let i=1;i<=4;i++){
   });
 }
 
+
+// Independent CC source: no local drafts or automatic dispatch.
+const ccSourceRows=new Map(),ccSourcePending=new Map();
+function ccSourceMessage(i,msg){document.getElementById("cc-source-status-"+i).textContent=msg;}
+function resetCcSourceEditor(){
+  for(const x of ccSourcePending.values())window.clearTimeout(x.timer);
+  ccSourcePending.clear();ccSourceRows.clear();
+  for(let i=1;i<=4;i++){
+    const input=document.getElementById("cc-source-url-"+i);
+    input.value="";input.disabled=true;
+    document.getElementById("cc-source-save-"+i).disabled=true;
+    ccSourceMessage(i,"尚未讀取");
+  }
+}
+function ccSourceRequest(i,action,fields){
+  const period=Number(document.getElementById("period").value),task=taskAtSchedulePosition(period,i);
+  if(!bridgeAuthenticated||!bridgeCcSourceEditor||!task||!confirmedRemoteTaskIds.has(task.id))return false;
+  const id="cc-source-"+Date.now()+"-"+Math.random().toString(36).slice(2);
+  document.getElementById("cc-source-url-"+i).disabled=true;
+  document.getElementById("cc-source-save-"+i).disabled=true;
+  ccSourceMessage(i,action==="cc_source_get"?"中央讀取中…":"中央儲存中…");
+  const timer=window.setTimeout(()=>{
+    ccSourcePending.delete(id);ccSourceRows.delete(i);ccSourceMessage(i,"未收到中央確認，請重新讀取。");
+  },30000);
+  ccSourcePending.set(id,{i,taskId:task.id,period,action,timer});
+  if(!submitBridgePost({...fields,action,task_id:task.id,request_id:id})){
+    window.clearTimeout(timer);ccSourcePending.delete(id);ccSourceRows.delete(i);
+    ccSourceMessage(i,"控制中心未連線；未儲存。");return false;
+  }
+  return true;
+}
+function refreshCcSourceEditor(){
+  resetCcSourceEditor();
+  const state=document.getElementById("cc-source-state");
+  if(!bridgeAuthenticated||!bridgeCcSourceEditor){
+    state.textContent="CC 來源設定需中央控制中心連線及新版支援，目前不可儲存。";return;
+  }
+  state.textContent="可為已建立的課程另設 CC 來源；留空不指定其他影片。此設定不會自動抓字幕。";
+  for(let i=1;i<=4;i++)if(!ccSourceRequest(i,"cc_source_get",{}))ccSourceMessage(i,"請先建立此堂課程");
+}
+function receiveCcSourceResult(data){
+  const p=ccSourcePending.get(data.request_id);
+  if(!p||p.taskId!==data.task_id)return;
+  window.clearTimeout(p.timer);ccSourcePending.delete(data.request_id);
+  if(!bridgeAuthenticated||Number(document.getElementById("period").value)!==p.period)return;
+  const i=p.i,input=document.getElementById("cc-source-url-"+i),button=document.getElementById("cc-source-save-"+i);
+  if(!data.ok){
+    ccSourceRows.delete(i);
+    const errors={invalid_cc_youtube_url:"請輸入有效 YouTube 網址",active_worker_present:"此堂任務執行中",
+      existing_english_manuscript_protected:"已有英文字幕或稿件，為保護既有資料暫不可修改",
+      source_changed_refresh:"中央設定已變更"};
+    ccSourceMessage(i,(errors[data.error]||"中央未確認操作")+"；請重新讀取。");return;
+  }
+  if(!data.course_uid||!data.youtube_id){ccSourceMessage(i,"課程識別未確認");return;}
+  const row={url:String(data.url||""),course_uid:data.course_uid,youtube_id:data.youtube_id,stale:!!data.stale};
+  ccSourceRows.set(i,row);input.value=row.url;input.disabled=false;button.disabled=false;
+  ccSourceMessage(i,row.stale?"播放影片已變更，請重新確認 CC 來源":row.url?
+    (p.action==="cc_source_save"?"已儲存至中央":"已設定"):"尚未設定");
+}
+for(let i=1;i<=4;i++)document.getElementById("cc-source-save-"+i).addEventListener("click",()=>{
+  const row=ccSourceRows.get(i);if(!row||!bridgeAuthenticated)return;
+  const value=document.getElementById("cc-source-url-"+i).value.trim();
+  if(value){
+    try{const u=new URL(value);if(u.protocol!=="https:"||!["youtu.be","www.youtu.be","youtube.com","www.youtube.com","m.youtube.com"].includes(u.hostname)||u.username||u.password||u.port)throw Error("invalid");}
+    catch(_){ccSourceMessage(i,"請貼上有效 YouTube 網址");return;}
+  }
+  ccSourceRequest(i,"cc_source_save",{course_uid:row.course_uid,youtube_id:row.youtube_id,expected_url:row.url,cc_source_url:value});
+});
 
 let courseSavePending=null;
 let courseSaveTimer=0;
@@ -4976,6 +5047,10 @@ window.addEventListener("message",event=>{
 
   if(data.source!=="soulkey-bridge") return;
 
+  if(data.type==="cc_source_result"){
+    receiveCcSourceResult(data);
+    return;
+  }
   if(data.type==="drive_source_result"){
     receiveDriveSourceResult(data);
     return;
@@ -5007,6 +5082,8 @@ window.addEventListener("message",event=>{
     if(data.error==="unauthorized"){
       bridgeAuthenticated=false;
       bridgeDriveSourceEditor=false;
+      bridgeCcSourceEditor=false;
+      resetCcSourceEditor();
       resetDriveSourceEditor();
       confirmedRemoteTaskIds.clear();
       tasks=[];
@@ -5654,7 +5731,9 @@ window.addEventListener("message",event=>{
       bridgeProtocolVersion=Number(data.bridge_protocol||0);
       const driveCapabilityChanged=bridgeDriveSourceEditor!==(data.drive_source_editor===true);
       bridgeDriveSourceEditor=data.drive_source_editor===true;
-      if(driveCapabilityChanged&&currentView==="new-task")refreshDriveSourceEditor();
+      const ccCapabilityChanged=bridgeCcSourceEditor!==(data.cc_source_editor===true);
+      bridgeCcSourceEditor=data.cc_source_editor===true;
+      if((driveCapabilityChanged||ccCapabilityChanged)&&currentView==="new-task")refreshDriveSourceEditor();
       const protocolOk=bridgeProtocolVersion>=REQUIRED_BRIDGE_PROTOCOL;
       if(syncState){
         syncState.textContent=protocolOk ? "狀態表已連線" : "控制中心版本過舊";

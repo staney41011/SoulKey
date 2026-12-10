@@ -90,7 +90,7 @@ function doGet(e) {
     message: "bridge-ready",
     status_sheet: STATUS_SHEET_NAME,
     web_job_workflow: WORKFLOW_WEB_JOB,
-    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true
+    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true
   });
 }
 
@@ -896,6 +896,10 @@ function doPost(e) {
       return postMessage_(term);
     }
 
+    if (action === "cc_source_get" || action === "cc_source_save") {
+      return postMessage_(soulkeyCcSourceRequest_(action,e.parameter||{}));
+    }
+
     if (action === "drive_source_get" || action === "drive_source_save") {
       const req=e.parameter||{};
       return postMessage_(soulkeyDriveSourceRequest_(action,req));
@@ -1037,7 +1041,7 @@ function doPost(e) {
         sheet: STATUS_SHEET_NAME,
         rows: Math.max(0, sheet.getLastRow() - 1),
         youtube_cookies_configured: !!props.getProperty("YOUTUBE_COOKIES_B64"),
-        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true,
+        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true,
         server_time: new Date().toISOString()
       });
     }
@@ -1145,7 +1149,7 @@ function bridgeRequest(request) {
         sheet: STATUS_SHEET_NAME,
         rows: Math.max(0, sheet.getLastRow() - 1),
         youtube_cookies_configured: !!props.getProperty("YOUTUBE_COOKIES_B64"),
-        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true,
+        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true,
         server_time: new Date().toISOString()
       };
     }
@@ -1469,7 +1473,7 @@ function workerRuntime_(nonce) {
     gemini_api_key: String(props.getProperty("GEMINI_API_KEY") || ""),
     nvidia_api_key: String(props.getProperty("NVIDIA_API_KEY") || ""),
     youtube_cookies_b64: String(props.getProperty("YOUTUBE_COOKIES_B64") || ""),
-    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true,
+    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true,
     expires_at: job.expires_at
   };
 }
@@ -6966,6 +6970,8 @@ function responseForAction_(action, payload) {
     tasks_upsert: "tasks_saved",
     drive_source_get: "drive_source_result",
     drive_source_save: "drive_source_result",
+    cc_source_get: "cc_source_result",
+    cc_source_save: "cc_source_result",
     task_reschedule: "task_rescheduled",
     period_reorder: "period_reordered",
     run_stage: "run_stage",
@@ -7313,4 +7319,81 @@ function soulkeyDriveSourceRequest_(action,req) {
     response.error=/^[a-z0-9_]+$/.test(code)?code:"drive_source_operation_failed";
     return response;
   } finally{if(locked)lock.releaseLock();}
+}
+
+/** Independent CC source registry. Configuration only: no jobs, no subtitle writes. */
+function soulkeyCcSourceCanonical_(raw) {
+  const v=String(raw||"").trim();
+  if(!v)return "";
+  if(v.length>2048||/[\s\\]/.test(v))throw new Error("invalid_cc_youtube_url");
+  const short=/^https:\/\/(?:www\.)?youtu\.be\/([A-Za-z0-9_-]{11})\/?(?:\?[^#]*)?(?:#.*)?$/.exec(v);
+  const watch=/^https:\/\/(?:www\.|m\.)?youtube\.com\/watch\?([^#]+)(?:#.*)?$/.exec(v);
+  let id=short?short[1]:"";
+  if(watch){
+    const values=watch[1].split("&").filter(function(x){return x.startsWith("v=");});
+    if(values.length===1)id=values[0].slice(2);
+  }
+  if(!/^[A-Za-z0-9_-]{11}$/.test(id))throw new Error("invalid_cc_youtube_url");
+  return "https://youtu.be/"+id;
+}
+function soulkeyCcSourceRequest_(action,req) {
+  const result={source:"soulkey-bridge",type:"cc_source_result",ok:false,
+    request_id:String(req.request_id||"").slice(0,100),task_id:String(req.task_id||"").trim()};
+  const lock=LockService.getScriptLock();
+  let locked=false;
+  try{
+    if(!/^P\d+-L\d+$/.test(result.task_id))throw new Error("invalid_task_id");
+    lock.waitLock(30000);locked=true;
+    const matches=readTasks_().filter(function(t){return t.id===result.task_id;});
+    if(matches.length!==1)throw new Error("task_not_unique");
+    const task=matches[0],uid=String(task.course_uid||"").trim(),vid=soulkeyDriveSourceVideoId_(task.url);
+    if(!uid||!vid)throw new Error("course_identity_invalid");
+    const book=SpreadsheetApp.openById(CONTROL_SHEET_ID);
+    let sheet=book.getSheetByName("CC字幕來源");
+    const headers=["課程唯一編號","設定時堂次","原始YouTube影片ID","CC字幕來源網址"];
+    let hits=[];
+    if(sheet){
+      const rows=sheet.getDataRange().getDisplayValues();
+      if(!rows.length||headers.some(function(h,i){return rows[0][i]!==h;}))
+        throw new Error("cc_registry_schema_invalid");
+      rows.slice(1).forEach(function(row,i){if(String(row[0]||"").trim()===uid)hits.push({row:row,index:i+2});});
+      if(hits.length>1)throw new Error("duplicate_cc_source");
+    }
+    const hit=hits[0],stored=hit?String(hit.row[3]||"").trim():"";
+    const stale=!!(stored&&String(hit.row[2]||"").trim()!==vid);
+    result.course_uid=uid;result.youtube_id=vid;result.url=stored;result.stale=stale;
+    if(action==="cc_source_get"){result.ok=true;return result;}
+    if(String(req.course_uid||"")!==uid||String(req.youtube_id||"")!==vid||
+      String(req.expected_url||"").trim()!==stored)throw new Error("source_changed_refresh");
+    const value=soulkeyCcSourceCanonical_(req.cc_source_url);
+    if(!stale&&value===stored){result.ok=true;return result;}
+    // A finished Chinese manuscript is allowed; English work is protected.
+    if(String(task.en||"").trim()==="完成")throw new Error("existing_english_manuscript_protected");
+    const props=PropertiesService.getScriptProperties().getProperties();
+    const active=Object.keys(props).some(function(k){
+      if(!k.startsWith("JOB_")||k.startsWith("JOB_DISPATCH_"))return false;
+      let job;try{job=JSON.parse(props[k]);}catch(_){return false;}
+      return job.task_id===task.id&&new Date(job.expires_at).getTime()>Date.now();
+    });
+    if(active)throw new Error("active_worker_present");
+    // Use existing folder resolver only for established courses.
+    const folders=lessonFolders_(task.id);
+    if(!folders||!folders.translation||!folders.source)throw new Error("lesson_folder_unavailable");
+    if(["en.final.json","en.review.draft.json","en.json"].some(function(n){
+      return folders.translation.getFilesByName(n).hasNext();
+    })||folders.source.getFilesByName("youtube.en.json").hasNext())
+      throw new Error("existing_english_manuscript_protected");
+    if(!sheet){sheet=book.insertSheet("CC字幕來源");sheet.getRange(1,1,1,4).setValues([headers]);sheet.setFrozenRows(1);}
+    const index=hit?hit.index:sheet.getLastRow()+1;
+    const values=[uid,"第"+task.period+"期 "+task.lesson,vid,value];
+    sheet.getRange(index,1,1,4).setValues([values]);
+    SpreadsheetApp.flush();
+    const readback=sheet.getRange(index,1,1,4).getDisplayValues()[0];
+    if(values.some(function(x,i){return String(x)!==String(readback[i]);}))throw new Error("central_save_unconfirmed");
+    result.ok=true;result.url=value;result.stale=false;return result;
+  }catch(e){
+    const code=String(e&&e.message||"");
+    result.error=/^[a-z0-9_]+$/.test(code)?code:"cc_source_operation_failed";
+    return result;
+  }finally{if(locked)lock.releaseLock();}
 }
