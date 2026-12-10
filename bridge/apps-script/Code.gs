@@ -90,7 +90,7 @@ function doGet(e) {
     message: "bridge-ready",
     status_sheet: STATUS_SHEET_NAME,
     web_job_workflow: WORKFLOW_WEB_JOB,
-    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1"
+    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true
   });
 }
 
@@ -896,6 +896,11 @@ function doPost(e) {
       return postMessage_(term);
     }
 
+    if (action === "drive_source_get" || action === "drive_source_save") {
+      const req=e.parameter||{};
+      return postMessage_(soulkeyDriveSourceRequest_(action,req));
+    }
+
     if (action === "tasks_upsert") {
       const raw = String((e && e.parameter && e.parameter.tasks_json) || "").trim();
       let items = [];
@@ -1032,7 +1037,7 @@ function doPost(e) {
         sheet: STATUS_SHEET_NAME,
         rows: Math.max(0, sheet.getLastRow() - 1),
         youtube_cookies_configured: !!props.getProperty("YOUTUBE_COOKIES_B64"),
-        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1",
+        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true,
         server_time: new Date().toISOString()
       });
     }
@@ -1140,7 +1145,7 @@ function bridgeRequest(request) {
         sheet: STATUS_SHEET_NAME,
         rows: Math.max(0, sheet.getLastRow() - 1),
         youtube_cookies_configured: !!props.getProperty("YOUTUBE_COOKIES_B64"),
-        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1",
+        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true,
         server_time: new Date().toISOString()
       };
     }
@@ -1464,7 +1469,7 @@ function workerRuntime_(nonce) {
     gemini_api_key: String(props.getProperty("GEMINI_API_KEY") || ""),
     nvidia_api_key: String(props.getProperty("NVIDIA_API_KEY") || ""),
     youtube_cookies_b64: String(props.getProperty("YOUTUBE_COOKIES_B64") || ""),
-    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1",
+    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true,
     expires_at: job.expires_at
   };
 }
@@ -6959,6 +6964,8 @@ function responseForAction_(action, payload) {
     language_plan_get: "language_plan",
     language_plan_save: "language_plan_saved",
     tasks_upsert: "tasks_saved",
+    drive_source_get: "drive_source_result",
+    drive_source_save: "drive_source_result",
     task_reschedule: "task_rescheduled",
     period_reorder: "period_reordered",
     run_stage: "run_stage",
@@ -7202,4 +7209,108 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
     return {ok:false,reason:phase==="dispatch"?"dispatch_unconfirmed":"recovery_check_failed",
       note:phase+":"+soulkeyRecoveryErrorCategory_(err)};
   }
+}
+
+
+/** Native Studio source editor, authenticated via the existing doPost gate.
+ * The registry's stable course UID and video ID match the Modal worker.
+ * No OAuth credentials, public-sharing changes or automatic source dispatch.
+ */
+function soulkeyDriveSourceVideoId_(url) {
+  const text=String(url||"").trim();
+  const m=/^https:\/\/(?:www\.)?(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|live\/))([A-Za-z0-9_-]{11})(?:[?&#/]|$)/i.exec(text);
+  return m?m[1]:"";
+}
+function soulkeyDriveSourceParse_(raw) {
+  const value=String(raw||"").trim();
+  if(!value)return {url:"",id:"",key:""};
+  if(value.length>2048||/[\s\\]/.test(value))throw new Error("invalid_google_drive_file_link");
+  const a=/^https:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,200})(?:\/view|\/preview)?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(value);
+  const b=/^https:\/\/drive\.google\.com\/(?:open|uc)\?([^#]+)(?:#.*)?$/.exec(value);
+  let id=a?a[1]:"",key="";
+  const query=a?(a[2]||""):(b?b[1]:"");
+  if(!a&&!b)throw new Error("invalid_google_drive_file_link");
+  const pairs=query.split("&").filter(Boolean).map(function(item){return item.split("=");});
+  const ids=pairs.filter(function(x){return x[0]==="id";});
+  const keys=pairs.filter(function(x){return x[0]==="resourcekey";});
+  if(b&&ids.length===1)id=ids[0][1];
+  if(keys.length===1)key=keys[0][1];
+  if(keys.length>1||!(/^[A-Za-z0-9_-]{10,200}$/.test(id||""))||
+      (keys.length&&!/^[A-Za-z0-9_-]{1,200}$/.test(key||"")))
+    throw new Error("invalid_google_drive_file_link");
+  return {id:id,key:key,url:"https://drive.google.com/file/d/"+id+"/view"+(key?"?resourcekey="+key:"")};
+}
+function soulkeyDriveSourceRequest_(action,req) {
+  const response={source:"soulkey-bridge",type:"drive_source_result",
+    request_id:String(req.request_id||"").slice(0,100),ok:false,
+    task_id:String(req.task_id||"").trim()};
+  const lock=LockService.getScriptLock();
+  let locked=false;
+  try {
+    if(!/^P265-L0[1-4]$/.test(response.task_id))throw new Error("modal_scope_not_enabled");
+    lock.waitLock(30000);locked=true;
+    const tasks=readTasks_().filter(function(t){return t.id===response.task_id;});
+    if(tasks.length!==1)throw new Error("task_not_unique");
+    const task=tasks[0];
+    const uid=String(task.course_uid||"").trim();
+    const vid=soulkeyDriveSourceVideoId_(task.url);
+    if(!uid||!vid)throw new Error("course_identity_invalid");
+    const sheet=getSheetByName_("原始影片來源");
+    const rows=sheet.getDataRange().getDisplayValues();
+    if(!rows.length||rows[0][0]!=="課程唯一編號"||rows[0][2]!=="YouTube 影片 ID")throw new Error("registry_schema_invalid");
+    const matches=[];
+    rows.slice(1).forEach(function(row,i){if(String(row[0]||"").trim()===uid)matches.push({row:row,index:i+2});});
+    if(matches.length>1)throw new Error("duplicate_source_registration");
+    const hit=matches[0];
+    const stored=hit?String(hit.row[3]||"").trim():"";
+    const stale=!!(stored&&String(hit.row[2]||"").trim()!==vid);
+    if(action==="drive_source_get"){
+      response.ok=true;response.url=stored;response.stale=stale;
+      response.course_uid=uid;response.youtube_id=vid;
+      return response;
+    }
+    if(String(req.course_uid||"")!==uid||String(req.youtube_id||"")!==vid||
+       String(req.expected_url||"").trim()!==stored)throw new Error("source_changed_refresh");
+    const parsed=soulkeyDriveSourceParse_(req.drive_source_url);
+    if(!stale&&parsed.url===stored){response.ok=true;response.url=stored;return response;}
+    if(String(task.asr||"").trim()==="完成"||String(task.zh_review||"").trim()==="完成"||
+       String(task.en||"").trim()==="完成")throw new Error("existing_manuscript_protected");
+    const props=PropertiesService.getScriptProperties().getProperties();
+    const active=Object.keys(props).some(function(k){
+      if(!k.startsWith("JOB_")||k.startsWith("JOB_DISPATCH_"))return false;
+      let job;try{job=JSON.parse(props[k]);}catch(_){return false;}
+      return job.task_id===task.id&&new Date(job.expires_at).getTime()>Date.now();
+    });
+    if(active)throw new Error("active_worker_present");
+    const folders=lessonFolders_(task.id);
+    if(!folders||!folders.transcript)throw new Error("transcript_folder_unavailable");
+    if(["segments.json","zh-TW.txt","zh-TW.srt","zh-TW.final.json","polish_report.json"].some(function(n){
+      return folders.transcript.getFilesByName(n).hasNext();
+    }))throw new Error("existing_manuscript_protected");
+    if(parsed.id){
+      let file;
+      try{file=parsed.key?DriveApp.getFileByIdAndResourceKey(parsed.id,parsed.key):DriveApp.getFileById(parsed.id);}
+      catch(_){throw new Error("drive_file_access_denied");}
+      const mime=String(file.getMimeType()||"");
+      const size=Number(file.getSize());
+      if(file.isTrashed()||! /^(audio|video)\//.test(mime)||!(size>0&&size<=3*1024*1024*1024))
+        throw new Error("drive_file_not_supported");
+    }
+    const values=[uid,"第"+task.period+"期 "+task.lesson,vid,parsed.url];
+    const index=hit?hit.index:sheet.getLastRow()+1;
+    if(index>500)throw new Error("registry_capacity_reached");
+    sheet.getRange(index,1,1,4).setValues([values]);
+    SpreadsheetApp.flush();
+    const readback=sheet.getRange(index,1,1,4).getDisplayValues()[0];
+    if(readback.some(function(v,i){return String(v)!==String(values[i]);}))
+      throw new Error("central_save_unconfirmed");
+    response.ok=true;response.url=parsed.url;response.stale=false;
+    response.course_uid=uid;response.youtube_id=vid;
+    return response;
+  } catch(e) {
+    // Do not include raw Drive API errors, paths or private resource keys.
+    const code=String(e&&e.message||"");
+    response.error=/^[a-z0-9_]+$/.test(code)?code:"drive_source_operation_failed";
+    return response;
+  } finally{if(locked)lock.releaseLock();}
 }

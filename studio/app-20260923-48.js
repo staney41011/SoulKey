@@ -12,6 +12,7 @@ const BRIDGE_ENDPOINT = String(cfg.bridgeEndpoint || "").trim();
 const STATUS_POLL_MS = 30000;
 const REQUIRED_BRIDGE_PROTOCOL = 9;
 let bridgeProtocolVersion = 0;
+let bridgeDriveSourceEditor=false;
 const REVIEW_CACHE_BASE = String(cfg.reviewCacheBaseUrl || "https://raw.githubusercontent.com/staney41011/SoulKey/main/studio-review-cache").replace(/\/$/,"");
 const ZH_RENDER_BATCH = 80;
 let bridgeClientReady = false;
@@ -365,6 +366,8 @@ function showView(name, options={}){
 
   if(name==="new-task"){
     applyLatestPeriodToNewTask();
+    resetDriveSourceEditor();
+    refreshDriveSourceEditor();
   }
   if(name==="youtube-audio"){
     renderYoutubeAudioTasks();
@@ -2903,6 +2906,110 @@ document.getElementById("dashboard-period")?.addEventListener("change",e=>{
 
 document.getElementById("period").addEventListener("input",updateTaskCodes);
 
+// Native Drive source editor: central receipt only, never saved locally.
+const driveSourceRows=new Map();
+const driveSourcePending=new Map();
+function driveSourceMessage(i,text){
+  document.getElementById("drive-source-status-"+i).textContent=text;
+}
+function resetDriveSourceEditor(){
+  for(const pending of driveSourcePending.values())window.clearTimeout(pending.timer);
+  driveSourcePending.clear();driveSourceRows.clear();
+  for(let i=1;i<=4;i++){
+    const input=document.getElementById("drive-source-url-"+i);
+    input.value="";input.disabled=true;
+    document.getElementById("drive-source-save-"+i).disabled=true;
+    driveSourceMessage(i,"尚未讀取");
+  }
+}
+function driveSourceRequest(i,action,fields){
+  const id="drive-source-"+Date.now()+"-"+Math.random().toString(36).slice(2);
+  const period=Number(document.getElementById("period").value);
+  const task=taskAtSchedulePosition(period,i);
+  if(!bridgeAuthenticated||!bridgeDriveSourceEditor||!task||!confirmedRemoteTaskIds.has(task.id))return false;
+  const input=document.getElementById("drive-source-url-"+i);
+  const button=document.getElementById("drive-source-save-"+i);
+  input.disabled=true;button.disabled=true;
+  driveSourceMessage(i,action==="drive_source_get"?"中央讀取中…":"中央驗證並儲存中…");
+  const timer=window.setTimeout(()=>{
+    driveSourcePending.delete(id);driveSourceRows.delete(i);
+    driveSourceMessage(i,"未收到中央確認，請重新讀取；尚未確認儲存。");
+  },30000);
+  driveSourcePending.set(id,{i,taskId:task.id,period,action,timer});
+  if(!submitBridgePost({...fields,action,task_id:task.id,request_id:id})){
+    window.clearTimeout(timer);driveSourcePending.delete(id);driveSourceRows.delete(i);
+    driveSourceMessage(i,"控制中心未連線；未儲存。");return false;
+  }
+  return true;
+}
+function refreshDriveSourceEditor(){
+  resetDriveSourceEditor();
+  const period=Number(document.getElementById("period").value);
+  const state=document.getElementById("drive-source-state");
+  if(period!==265){state.textContent="目前 Modal 原始影片設定先開放第265期。";return;}
+  if(!bridgeAuthenticated){state.textContent="請先完成控制中心連線。";return;}
+  if(!bridgeDriveSourceEditor){
+    state.textContent="原始影片編輯器需等待中央控制中心版本更新，目前欄位不可儲存。";
+    document.getElementById("drive-source-interim").hidden=false;
+    return;
+  }
+  document.getElementById("drive-source-interim").hidden=true;
+  state.textContent="設定已建立的課程；只在中央確認後顯示已儲存。";
+  for(let i=1;i<=4;i++){
+    if(!driveSourceRequest(i,"drive_source_get",{}))
+      driveSourceMessage(i,"請先建立此堂課程");
+  }
+}
+function receiveDriveSourceResult(data){
+  const pending=driveSourcePending.get(data.request_id);
+  if(!pending||data.task_id!==pending.taskId)return;
+  window.clearTimeout(pending.timer);driveSourcePending.delete(data.request_id);
+  if(Number(document.getElementById("period").value)!==pending.period||!bridgeAuthenticated)return;
+  const i=pending.i;
+  const input=document.getElementById("drive-source-url-"+i);
+  const button=document.getElementById("drive-source-save-"+i);
+  if(!data.ok){
+    driveSourceRows.delete(i);
+    const errors={drive_file_access_denied:"無法讀取檔案，請確認 Google Drive 分享權限",
+      drive_file_not_supported:"檔案不是可用音訊或影片，或大小超過3GB",
+      active_worker_present:"此課程正在執行，暫時不可修改",
+      existing_manuscript_protected:"已有逐字稿或定稿，禁止直接替換來源",
+      invalid_google_drive_file_link:"請貼上有效 Google Drive 單一檔案網址",
+      source_changed_refresh:"中央來源已變更，請重新讀取"};
+    driveSourceMessage(i,(errors[data.error]||"中央未確認操作")+"；請重新讀取設定。");
+    return;
+  }
+  const previous=driveSourceRows.get(i)||{};
+  const row={url:String(data.url||""),course_uid:data.course_uid||previous.course_uid,
+    youtube_id:data.youtube_id||previous.youtube_id,stale:!!data.stale};
+  if(!row.course_uid||!row.youtube_id){driveSourceMessage(i,"中央課程識別未確認");return;}
+  driveSourceRows.set(i,row);
+  input.value=row.url;input.disabled=false;button.disabled=false;
+  driveSourceMessage(i,row.stale?"YouTube 來源已變更，請重新確認原始影片":
+    row.url?(pending.action==="drive_source_save"?"已儲存至中央":"已設定"):"尚未設定");
+}
+document.getElementById("drive-source-refresh").addEventListener("click",refreshDriveSourceEditor);
+document.getElementById("period").addEventListener("input",resetDriveSourceEditor);
+document.getElementById("period").addEventListener("change",refreshDriveSourceEditor);
+for(let i=1;i<=4;i++){
+  document.getElementById("drive-source-save-"+i).addEventListener("click",()=>{
+    const row=driveSourceRows.get(i);
+    if(!row||!bridgeAuthenticated)return;
+    const value=document.getElementById("drive-source-url-"+i).value.trim();
+    if(value){
+      try{
+        const parsed=new URL(value);
+        if(parsed.protocol!=="https:"||parsed.hostname!=="drive.google.com"||parsed.port||parsed.username||parsed.password)
+          throw new Error("invalid");
+      }catch(_){driveSourceMessage(i,"請貼上 Google Drive 檔案網址");return;}
+    }else if(row.url&&!confirm("確定清除此堂原始影片設定？"))return;
+    if(row.url&&value&&value!==row.url&&!confirm("確定更新此堂原始影片連結？"))return;
+    driveSourceRequest(i,"drive_source_save",{course_uid:row.course_uid,youtube_id:row.youtube_id,
+      expected_url:row.url,drive_source_url:value});
+  });
+}
+
+
 let courseSavePending=null;
 let courseSaveTimer=0;
 function clearCourseSavePending(){
@@ -4869,6 +4976,11 @@ window.addEventListener("message",event=>{
 
   if(data.source!=="soulkey-bridge") return;
 
+  if(data.type==="drive_source_result"){
+    receiveDriveSourceResult(data);
+    return;
+  }
+
   if(data.type==="worker_setup"){
     if(data.ok){
       setWorkerStatus(
@@ -4894,6 +5006,8 @@ window.addEventListener("message",event=>{
   if(data.type==="bridge_error"){
     if(data.error==="unauthorized"){
       bridgeAuthenticated=false;
+      bridgeDriveSourceEditor=false;
+      resetDriveSourceEditor();
       confirmedRemoteTaskIds.clear();
       tasks=[];
       renderTasks();
@@ -5538,6 +5652,9 @@ window.addEventListener("message",event=>{
     const syncText=document.getElementById("status-sync-text");
     if(data.ok){
       bridgeProtocolVersion=Number(data.bridge_protocol||0);
+      const driveCapabilityChanged=bridgeDriveSourceEditor!==(data.drive_source_editor===true);
+      bridgeDriveSourceEditor=data.drive_source_editor===true;
+      if(driveCapabilityChanged&&currentView==="new-task")refreshDriveSourceEditor();
       const protocolOk=bridgeProtocolVersion>=REQUIRED_BRIDGE_PROTOCOL;
       if(syncState){
         syncState.textContent=protocolOk ? "狀態表已連線" : "控制中心版本過舊";

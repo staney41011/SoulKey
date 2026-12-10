@@ -192,9 +192,11 @@
             <h3>建立翻譯任務</h3>
             <p class="muted block-copy">可分批建立同一期課程。每次只要填目前已有的 YouTube 網址即可，其餘堂課可留空，之後再補。</p>
             <div class="panel soft" style="margin:12px 0;padding:14px">
-              <b>Google Drive 原始影片來源（第265期）</b>
-              <p class="muted block-copy">YouTube 保留播放用途。原始影片網址請在下方中央來源設定的 D 欄貼上，儲存後直接執行中文定稿；不需要搬移或重新命名影片。</p>
-              <a class="cloud-folder-link" href="https://docs.google.com/spreadsheets/d/1AwPqTqZSzW7Q-gLW4J5d-28dQZwVksyDnvsxNRF2uu8/edit#gid=26512001&range=D2:D5" target="_blank" rel="noopener">開啟 Google Drive 原始影片設定</a>
+              <b>Google Drive 原始影片來源</b>
+              <p class="muted block-copy">第265期已建立的課程可直接在各堂下方設定原始影片。YouTube 網址保留供播放使用。</p>
+              <p id="drive-source-state" class="muted" role="status">請先連線控制中心，再讀取各堂設定。</p>
+              <button id="drive-source-refresh" type="button">讀取原始影片設定</button>
+              <p id="drive-source-interim" class="muted" hidden>中央版本更新前，仍可使用<a href="https://docs.google.com/spreadsheets/d/1AwPqTqZSzW7Q-gLW4J5d-28dQZwVksyDnvsxNRF2uu8/edit#gid=26512001" target="_blank" rel="noopener">原始影片來源設定表</a>。</p>
             </div>
             <form id="task-form">
               <label class="period-field">期數
@@ -205,18 +207,46 @@
                 <div class="lesson-url-row">
                   <div class="lesson-number"><b>第1堂</b><span id="task-code-1">P253-L01</span></div>
                   <label>YouTube 網址<input id="youtube-url-1" type="url" placeholder="https://youtu.be/..."></label>
+                  <div class="drive-source-field" style="grid-column:1/-1;display:grid;gap:6px">
+                    <label>Google Drive 原始影片網址<input id="drive-source-url-1" type="url" placeholder="https://drive.google.com/file/d/..." disabled autocomplete="off"></label>
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                      <button id="drive-source-save-1" type="button" disabled>儲存第1堂原始影片</button>
+                      <span id="drive-source-status-1" class="muted" role="status">尚未讀取</span>
+                    </div>
+                  </div>
                 </div>
                 <div class="lesson-url-row">
                   <div class="lesson-number"><b>第2堂</b><span id="task-code-2">P253-L02</span></div>
                   <label>YouTube 網址<input id="youtube-url-2" type="url" placeholder="https://youtu.be/..."></label>
+                  <div class="drive-source-field" style="grid-column:1/-1;display:grid;gap:6px">
+                    <label>Google Drive 原始影片網址<input id="drive-source-url-2" type="url" placeholder="https://drive.google.com/file/d/..." disabled autocomplete="off"></label>
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                      <button id="drive-source-save-2" type="button" disabled>儲存第2堂原始影片</button>
+                      <span id="drive-source-status-2" class="muted" role="status">尚未讀取</span>
+                    </div>
+                  </div>
                 </div>
                 <div class="lesson-url-row">
                   <div class="lesson-number"><b>第3堂</b><span id="task-code-3">P253-L03</span></div>
                   <label>YouTube 網址<input id="youtube-url-3" type="url" placeholder="https://youtu.be/..."></label>
+                  <div class="drive-source-field" style="grid-column:1/-1;display:grid;gap:6px">
+                    <label>Google Drive 原始影片網址<input id="drive-source-url-3" type="url" placeholder="https://drive.google.com/file/d/..." disabled autocomplete="off"></label>
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                      <button id="drive-source-save-3" type="button" disabled>儲存第3堂原始影片</button>
+                      <span id="drive-source-status-3" class="muted" role="status">尚未讀取</span>
+                    </div>
+                  </div>
                 </div>
                 <div class="lesson-url-row">
                   <div class="lesson-number"><b>第4堂</b><span id="task-code-4">P253-L04</span></div>
                   <label>YouTube 網址<input id="youtube-url-4" type="url" placeholder="https://youtu.be/..."></label>
+                  <div class="drive-source-field" style="grid-column:1/-1;display:grid;gap:6px">
+                    <label>Google Drive 原始影片網址<input id="drive-source-url-4" type="url" placeholder="https://drive.google.com/file/d/..." disabled autocomplete="off"></label>
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                      <button id="drive-source-save-4" type="button" disabled>儲存第4堂原始影片</button>
+                      <span id="drive-source-status-4" class="muted" role="status">尚未讀取</span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -865,6 +895,6 @@
   <script src="./tts-share-message.js?v=20261120-native-current-share"></script>
   <script src="./language-delivery.js?v=20261020-review-preview-v2"></script>
   <script src="./native-pipeline.js?v=20261206-recovery-receipt"></script>
-  <script src="./app-20260923-48.js?v=20261206-recovery-receipt"></script>
+  <script src="./app-20260923-48.js?v=20261210-drive-source-native"></script>
 </body>
 </html>
