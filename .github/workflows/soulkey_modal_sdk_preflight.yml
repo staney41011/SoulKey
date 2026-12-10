@@ -1,0 +1,40 @@
+name: SoulKey Modal SDK Credential Preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q 'modal==1.7.0'
+      - name: Validate protected configuration and read Modal application metadata
+        env:
+          MODAL_API: ${{ secrets.MODAL_API }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          PYTHONPATH: translation-system
+        run: |
+          python -u - <<'PY'
+          from modal_auth import configure
+          try:
+              configure()
+          except ValueError as e:
+              print("MODAL_CONFIGURATION",str(e),flush=True)
+              raise SystemExit(1)
+          print("MODAL_CONFIGURATION valid_pair",flush=True)
+          try:
+              import modal
+              from modal_client import check_budget
+              check_budget(modal)
+              fn=modal.Function.from_name("soulkey-gpu-worker","transcribe_staged_audio")
+              fn.hydrate()
+              print("MODAL_FORMAL_NODE_AUTHORIZED",flush=True)
+          except Exception as e:
+              print("MODAL_AUTH_OR_NODE_CHECK_FAILED",type(e).__name__,flush=True)
+              raise SystemExit(1)
+          PY
