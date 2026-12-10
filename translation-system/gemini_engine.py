@@ -15,7 +15,7 @@ from translation_text_safety import has_spoken_content
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 DEFAULT_TEXT_MODEL = os.getenv("SOULKEY_TEXT_MODEL", "gemma-4-26b-a4b-it")
 DEFAULT_TTS_MODEL = os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
-DEFAULT_VIDEO_MODEL = os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.1-flash-lite")
+DEFAULT_VIDEO_MODEL = os.getenv("GEMINI_VIDEO_MODEL", "gemini-3.8-flash")
 
 LANGUAGE_NAMES = {
     "en": "English",
@@ -481,22 +481,39 @@ class GeminiClient:
             },
             "generation_config": {
                 "thinking_level": thinking_level,
+                "max_output_tokens": 32768,
             },
         }
 
         response = self._request(payload)
-        content = self._last_content(response, "text")
-        if not content or not str(content.get("text") or "").strip():
-            raise GeminiAPIError("Gemini Video Structured Output 沒有文字輸出")
-
+        usage = self.usage(response)
+        status = str(response.get("status") or "")
+        print("[GEMINI VIDEO RESPONSE] status="+(status or "unspecified")+
+              " output_tokens="+str(usage.output_tokens)+
+              " thought_tokens="+str(usage.thought_tokens),flush=True)
+        if status and status != "completed":
+            raise GeminiAPIError("Gemini Video Structured Output status="+status)
+        # The response can contain several text parts in the final model output.
+        # Never salvage a truncated JSON or fabricate missing transcript segments.
+        parts = []
+        for step in response.get("steps") or []:
+            if step.get("type") == "model_output":
+                current = [str(x.get("text") or "") for x in step.get("content") or []
+                           if x.get("type") == "text"]
+                if current:
+                    parts = current
+        if not parts or not any(x.strip() for x in parts):
+            raise GeminiAPIError("Gemini Video Structured Output empty")
         try:
-            parsed = json.loads(content["text"])
-        except json.JSONDecodeError as exc:
-            raise GeminiAPIError(
-                f"Gemini Video Structured Output 無法解析：{exc}"
-            ) from exc
-
-        return parsed, self.usage(response)
+            parsed = json.loads(parts[-1])
+        except json.JSONDecodeError as first:
+            try:
+                if len(parts) == 1:
+                    raise first
+                parsed = json.loads("".join(parts))
+            except json.JSONDecodeError as exc:
+                raise GeminiAPIError("Gemini Video Structured Output invalid JSON: "+str(exc)) from exc
+        return parsed, usage
 
     def tts(
         self,

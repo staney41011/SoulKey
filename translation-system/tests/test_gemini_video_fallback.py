@@ -96,6 +96,23 @@ class VideoCapacityFallbackTests(unittest.TestCase):
         self.assertEqual(client.models, ["gemini-3.1-flash-lite", "gemini-3.8-flash"])
         sleeper.assert_not_called()
 
+    def test_invalid_json_falls_back(self):
+        answer={"segments":[{"id":0,"start":0,"end":5,"text":"test"}]}
+        client=FakeVideoClient([GeminiAPIError("Gemini Video Structured Output invalid JSON"),answer])
+        _,_,model=transcribe_youtube_with_model_fallback(client,"https://youtu.be/example","p",{},
+            primary="gemini-3.8-flash",fallback_models="gemini-3.1-flash-lite")
+        self.assertEqual(model,"gemini-3.1-flash-lite")
+
+    def test_quality_failure_falls_back(self):
+        short={"segments":[{"end":5}]}
+        complete={"segments":[{"end":1800}]}
+        client=FakeVideoClient([short,complete])
+        def validate(rows):
+            if rows[-1]["end"]<1700: raise RuntimeError("short transcript")
+        _,_,model=transcribe_youtube_with_model_fallback(client,"https://youtu.be/example","p",{},
+            primary="gemini-3.8-flash",fallback_models="gemini-3.1-flash-lite",validator=validate)
+        self.assertEqual(model,"gemini-3.1-flash-lite")
+
     def test_written_transcript_records_real_model(self):
         import json
         import tempfile

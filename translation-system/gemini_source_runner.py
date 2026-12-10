@@ -139,7 +139,7 @@ def normalize_transcript(rows):
 def video_model_candidates(primary, configured=None):
     """The second model is a real video-capable Gemini model, not a text-only fallback."""
     configured = configured if configured is not None else os.getenv(
-        "GEMINI_VIDEO_FALLBACK_MODELS", "gemini-3.8-flash"
+        "GEMINI_VIDEO_FALLBACK_MODELS", "gemini-3.1-flash-lite" if primary != "gemini-3.1-flash-lite" else "gemini-3.8-flash"
     )
     names = [str(primary).strip()]
     names.extend(name.strip() for name in str(configured).split(","))
@@ -160,7 +160,7 @@ def transient_video_error(exc):
 
 def transcribe_youtube_with_model_fallback(client, url, prompt, schema,
                                            primary=DEFAULT_VIDEO_MODEL,
-                                           fallback_models=None):
+                                           fallback_models=None, validator=None):
     models = video_model_candidates(primary, fallback_models)
     for index, model in enumerate(models):
         try:
@@ -171,10 +171,16 @@ def transcribe_youtube_with_model_fallback(client, url, prompt, schema,
             )
             if not payload.get("segments"):
                 raise GeminiAPIError("Gemini Video Structured Output 沒有 segments")
+            if validator is not None:
+                try:
+                    validator(payload["segments"])
+                except (RuntimeError, ValueError, TypeError, KeyError) as exc:
+                    raise GeminiAPIError("Gemini Video Structured Output quality rejected: "+str(exc)) from exc
             return payload, usage, model
         except GeminiAPIError as exc:
             permission_rejected = bool(re.search(r"HTTP\s+403\b.*permission_denied", str(exc), flags=re.I | re.S))
-            if index + 1 >= len(models) or not (transient_video_error(exc) or permission_rejected):
+            bad_output = str(exc).startswith("Gemini Video Structured Output")
+            if index + 1 >= len(models) or not (transient_video_error(exc) or permission_rejected or bad_output):
                 raise
             print(
                 f"[GEMINI VIDEO] {model} 暫不可用；"
@@ -182,7 +188,7 @@ def transcribe_youtube_with_model_fallback(client, url, prompt, schema,
                 flush=True
             )
             import time
-            if not permission_rejected:
+            if not permission_rejected and not bad_output:
                 time.sleep(15)
     raise RuntimeError("Gemini 影片模型均無法使用")
 
@@ -382,7 +388,8 @@ def main():
                     print("[CC] coverage rejected; using Gemini video API",flush=True)
         if segments is None:
             parsed, usage, selected_model = transcribe_youtube_with_model_fallback(
-                client, task["youtube_url"], prompt, TRANSCRIPT_SCHEMA
+                client, task["youtube_url"], prompt, TRANSCRIPT_SCHEMA,
+                validator=(lambda rows: validate_coverage(normalize_transcript(rows),duration)) if safe else None,
             )
             segments = normalize_transcript(parsed.get("segments") or [])
             if safe:
