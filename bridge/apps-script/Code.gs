@@ -7087,7 +7087,8 @@ function soulkeyRecoveryErrorCategory_(err){
 // Inspect fresh authoritative cells and existing files without schema repair,
 // folder creation, manifest overwrite, or automatic resubmission.
 function soulkeyRecoverChineseAudio_(id,apply,retire){
-  const urls={"P265-L02":"https://youtu.be/UhEKKwVYYlA",
+  const urls={"P265-L01":"https://youtu.be/opp0r819AMo",
+    "P265-L02":"https://youtu.be/UhEKKwVYYlA",
     "P265-L03":"https://youtu.be/5UpQfA0yH04",
     "P265-L04":"https://youtu.be/dOz0wc1Ej6g"};
   if(!Object.prototype.hasOwnProperty.call(urls,id))return {ok:false,reason:"outside_incident_scope"};
@@ -7100,7 +7101,7 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
     if(String(row[4]||"").trim()!==urls[id]||
        Number(String(row[1]||"").replace(/[^0-9]/g,""))!==265||
        Number(String(row[2]||"").replace(/[^0-9]/g,""))!==lesson||
-       String(row[7]||"").trim()!=="錯誤"||
+       (String(row[7]||"").trim()!=="錯誤" && !(id==="P265-L01" && !String(row[7]||"").trim()))||
        String(row[8]||"").trim()||String(row[9]||"").trim())
       return {ok:false,reason:"source_or_manuscript_state_changed",note:phase};
     phase="read_runtime";
@@ -7192,7 +7193,7 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
     phase="record_receipt";
     try{
       appendExecutionStatus_(id,"zh","queued",String(result.workflow_run_id||result.nonce.slice(0,12)),0,
-        "恢復 Taiwan-Breeze 主流程","","","","","","");
+        "恢復中文來源流程（CC / Gemini 優先）","","","","","","");
     }catch(err){
       return {ok:true,reason:"dispatched_receipt_write_unconfirmed",workflow_run_id:result.workflow_run_id||null,note:soulkeyRecoveryErrorCategory_(err)};
     }

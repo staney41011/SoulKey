@@ -10,5 +10,9 @@
   "yndPMtAH8vM": {
     "duration_seconds": 1827,
     "evidence": "Original YouTube source_info.json duration, 2026-10-25"
+  },
+  "opp0r819AMo": {
+    "duration_seconds": 1832,
+    "evidence": "YouTube watch page lengthSeconds, matched video ID, 2026-12-10"
   }
 }

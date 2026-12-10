@@ -773,14 +773,9 @@ def main():
                     if fresh.get("task_id") != args.task_id or fresh.get("stage") != "zh" or not fresh.get("google_access_token"):
                         raise RuntimeError("Central authorization changed; refuse ASR fallback")
                     os.environ["GOOGLE_ACCESS_TOKEN"] = fresh["google_access_token"]
-                    try:
-                        run_gemini_source_fallback()
-                    except subprocess.CalledProcessError as exc:
-                        if exc.returncode != 23:
-                            raise
-                        print("[ASR] Gemini video permission denied; try authorized source audio with CPU Whisper.", flush=True)
-                        run([sys.executable, str(system_dir / "authorized_audio_asr.py"),
-                             "--task-id", args.task_id])
+                    # This lane is an API client only. Never run CPU ASR or
+                    # silently submit a GPU job after a provider failure.
+                    run_gemini_source_fallback()
                 if zh_api_only:
                     source_backup()
                 else:

@@ -1,5 +1,6 @@
 import argparse
 import json
+import tempfile
 import os
 import re
 import sys
@@ -18,6 +19,8 @@ from config import (
 from gemini_engine import DEFAULT_VIDEO_MODEL, GeminiAPIError, GeminiClient
 from google_io import (
     build_google_services,
+    find_file,
+    download_drive_file,
     get_secret,
     read_values,
     update_cells,
@@ -64,6 +67,9 @@ def row_to_task(raw, sheet_row):
         "period": digits(row[COL["period"]]),
         "lesson": str(row[COL["lesson"]] or "").strip(),
         "youtube_url": str(row[COL["youtube_url"]] or "").strip(),
+        "asr_status": str(row[7] or "").strip(),
+        "zh_review": str(row[8] or "").strip(),
+        "en_status": str(row[9] or "").strip(),
     }
 
 
@@ -181,7 +187,7 @@ def transcribe_youtube_with_model_fallback(client, url, prompt, schema,
     raise RuntimeError("Gemini 影片模型均無法使用")
 
 
-def save_outputs(workdir, task_id, youtube_url, segments, model=DEFAULT_VIDEO_MODEL):
+def save_outputs(workdir, task_id, youtube_url, segments, model=DEFAULT_VIDEO_MODEL, source='gemini_youtube', quality=None):
     workdir.mkdir(parents=True, exist_ok=True)
 
     json_path = workdir / "segments.json"
@@ -193,7 +199,8 @@ def save_outputs(workdir, task_id, youtube_url, segments, model=DEFAULT_VIDEO_MO
             {
                 "task_id": task_id,
                 "language": "zh-TW",
-                "transcript_source": "gemini_youtube",
+                "transcript_source": source,
+                **({"quality": quality} if quality else {}),
                 "model": model,
                 "youtube_url": youtube_url,
                 "segments": segments,
@@ -225,6 +232,65 @@ def save_outputs(workdir, task_id, youtube_url, segments, model=DEFAULT_VIDEO_MO
     }
 
 
+def protect_new_source(task, folders, drive):
+    allowed = ("", "\u672a\u958b\u59cb", "\u932f\u8aa4")
+    if (task["asr_status"] == "\u5b8c\u6210" or
+            task["zh_review"] not in allowed or task["en_status"] not in allowed):
+        raise RuntimeError("existing_completed_or_reviewed_manuscript_protected")
+    for name in ("segments.json", "zh-TW.txt", "zh-TW.srt", "zh-TW.final.json", "polish_report.json"):
+        if find_file(drive, folders["transcript"], name):
+            raise RuntimeError("existing_artifact_protected:"+name)
+    if find_file(drive, folders["translation"], "en.final.json"):
+        raise RuntimeError("existing_english_final_protected")
+
+
+def verified_source_duration(task, folders, drive):
+    from source_video_duration import verified_original_duration, youtube_video_id
+    ident = youtube_video_id(task["youtube_url"])
+    if not ident:
+        raise RuntimeError("invalid_source_video_id")
+    # Prefer the exact current video metadata. Stale metadata is never used.
+    source = find_file(drive, folders["source"], "source_info.json")
+    if source:
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"source_info.json"
+            download_drive_file(drive, source["id"], path)
+            meta=json.loads(path.read_text(encoding="utf-8"))
+            try:
+                duration,basis=verified_original_duration(task["youtube_url"],meta)
+                if duration:
+                    return ident,duration,basis
+            except ValueError:
+                pass
+    duration,basis=verified_original_duration(task["youtube_url"])
+    if duration:
+        return ident,duration,basis
+    # Standard public watch-page metadata only; do not bypass access controls.
+    from youtube_io import _fetch_bytes, _json_after_marker
+    raw=_fetch_bytes("https://www.youtube.com/watch?v="+ident,
+                     headers={"Accept":"text/html","User-Agent":"Mozilla/5.0"},timeout=20)
+    html=raw.decode("utf-8",errors="replace")
+    player=_json_after_marker(html,"ytInitialPlayerResponse =")
+    if not isinstance(player,dict):
+        raise RuntimeError("verified_video_duration_unavailable")
+    details=player.get("videoDetails") or {}
+    if details.get("videoId")!=ident:
+        raise RuntimeError("source_video_metadata_mismatch")
+    duration,basis=verified_original_duration(task["youtube_url"],{"id":ident,"duration":details.get("lengthSeconds")})
+    if not duration:
+        raise RuntimeError("verified_video_duration_unavailable")
+    return ident,duration,basis
+
+
+def fresh_source_authorization(task_id):
+    from web_job_worker import fetch_runtime
+    runtime=fetch_runtime(os.environ["SOULKEY_BRIDGE_URL"],os.environ["SOULKEY_RUNTIME_NONCE"])
+    if runtime.get("task_id")!=task_id or runtime.get("stage")!="zh" or not runtime.get("google_access_token"):
+        raise RuntimeError("central_authorization_changed")
+    os.environ["GOOGLE_ACCESS_TOKEN"]=runtime["google_access_token"]
+    return build_google_services()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--task-id", required=True)
@@ -240,22 +306,31 @@ def main():
     if not task["youtube_url"]:
         raise RuntimeError("任務缺少 YouTube URL")
 
+    safe = os.getenv("SOULKEY_ZH_API_ONLY") == "1"
     run_id = new_run_id(args.task_id, "asr")
-    mark_running(
-        args.task_id,
-        "asr",
-        sheets=sheets,
-        run_id=run_id,
-        message="Gemini 直接讀取 YouTube 產生繁中逐字稿",
-        progress=5,
-    )
-    update_task(
-        sheets,
-        task["sheet_row"],
-        asr="處理中",
-        note="Gemini YouTube transcript 執行中",
-    )
-
+    if safe:
+        drive,sheets=fresh_source_authorization(args.task_id)
+        task=find_task(sheets,args.task_id)
+        if not task:
+            raise RuntimeError("central_task_missing")
+        folders=resolve_lesson_folders(drive,sheets,int(task["period"]),task["lesson"])
+        protect_new_source(task,folders,drive)
+        video_id,duration,duration_basis=verified_source_duration(task,folders,drive)
+    else:
+        mark_running(
+            args.task_id,
+            "asr",
+            sheets=sheets,
+            run_id=run_id,
+            message="Gemini 直接讀取 YouTube 產生繁中逐字稿",
+            progress=5,
+        )
+        update_task(
+            sheets,
+            task["sheet_row"],
+            asr="處理中",
+            note="Gemini YouTube transcript 執行中",
+        )
     try:
         api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
         if not api_key:
@@ -287,45 +362,66 @@ def main():
             timeout=240,
         )
 
-        parsed, usage, selected_model = transcribe_youtube_with_model_fallback(
-            client, task["youtube_url"], prompt, TRANSCRIPT_SCHEMA
-        )
-
-        segments = normalize_transcript(parsed.get("segments") or [])
-        workdir = Path("/kaggle/working/gemini-source") / args.task_id
+        source="gemini_youtube"
+        quality=None
+        usage=None
+        segments=None
+        if safe:
+            from zh_source_quality import native_cc, validate_coverage
+            rows,language,generated=native_cc(video_id)
+            if rows:
+                try:
+                    candidate=normalize_transcript(rows)
+                    quality=validate_coverage(candidate,duration)
+                    segments=candidate
+                    source="youtube_native_cc"
+                    selected_model="youtube_cc_"+language
+                    quality["generated_caption"]=generated
+                    print("[CC] verified native Chinese caption coverage",flush=True)
+                except RuntimeError:
+                    print("[CC] coverage rejected; using Gemini video API",flush=True)
+        if segments is None:
+            parsed, usage, selected_model = transcribe_youtube_with_model_fallback(
+                client, task["youtube_url"], prompt, TRANSCRIPT_SCHEMA
+            )
+            segments = normalize_transcript(parsed.get("segments") or [])
+            if safe:
+                quality=validate_coverage(segments,duration)
+        if safe:
+            quality["duration_evidence"]=duration_basis
+            quality["video_id"]=video_id
+            print("[ZH SOURCE QA] "+json.dumps(quality),flush=True)
+        workdir = Path(tempfile.mkdtemp(prefix="soulkey-zh-source-")) if safe else Path("/kaggle/working/gemini-source") / args.task_id
         outputs = save_outputs(
-            workdir,
-            args.task_id,
-            task["youtube_url"],
-            segments,
-            model=selected_model,
+            workdir, args.task_id, task["youtube_url"], segments,
+            model=selected_model, source=source, quality=quality
         )
 
+        if safe:
+            drive,sheets=fresh_source_authorization(args.task_id)
         folders = resolve_lesson_folders(
-            drive,
-            sheets,
-            int(task["period"]),
-            task["lesson"],
+            drive, sheets, int(task["period"]), task["lesson"],
         )
         latest = find_task(sheets, args.task_id)
         if not latest or any(latest[k] != task[k] for k in ("youtube_url", "period", "lesson")):
             raise RuntimeError("中央課程來源已變更，禁止寫入舊逐字稿")
+        if safe:
+            protect_new_source(latest,folders,drive)
         for key, name in [
             ("json", "segments.json"),
             ("txt", "zh-TW.txt"),
             ("srt", "zh-TW.srt"),
         ]:
-            upload_or_replace_file(
-                drive,
-                folders["transcript"],
-                outputs[key],
-                name,
-            )
+            if safe:
+                from authorized_audio_asr import create_once
+                create_once(drive,folders["transcript"],outputs[key],name)
+            else:
+                upload_or_replace_file(drive,folders["transcript"],outputs[key],name)
 
         note = (
             f"Gemini YouTube逐字稿完成；{len(segments)}段；"
             f"model={selected_model}；"
-            f"tokens={usage.total_tokens}"
+            f"tokens={usage.total_tokens if usage else 0}; source={source}"
         )
         update_task(
             sheets,
@@ -344,19 +440,20 @@ def main():
         return 0
 
     except Exception as exc:
-        update_task(
-            sheets,
-            task["sheet_row"],
-            asr="錯誤",
-            note=f"Gemini YouTube transcript 失敗：{type(exc).__name__}: {exc}",
-        )
-        mark_error(
-            args.task_id,
-            "asr",
-            sheets=sheets,
-            run_id=run_id,
-            exc=exc,
-        )
+        if not safe:
+            update_task(
+                sheets,
+                task["sheet_row"],
+                asr="錯誤",
+                note=f"Gemini YouTube transcript 失敗：{type(exc).__name__}: {exc}",
+            )
+            mark_error(
+                args.task_id,
+                "asr",
+                sheets=sheets,
+                run_id=run_id,
+                exc=exc,
+            )
         print(f"[ERROR] {type(exc).__name__}: {exc}", file=sys.stderr)
         traceback.print_exc()
         # Only a provider video-permission rejection permits the source-audio

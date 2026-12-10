@@ -41,4 +41,12 @@ props.JOB_orphan=JSON.stringify({task_id:id,stage:"zh",created_at:created,expire
 assert.equal(ctx.soulkeyRecoverChineseAudio_(id,false,true).reason,"orphan_retired");
 assert(!props.JOB_orphan);
 assert.equal(ctx.soulkeyRecoverChineseAudio_(id,false,true).reason,"no_orphan_to_retire");
+// The new source must match the official lesson exactly; do not clear leases.
+receiptError=false;dispatchError=false;
+rows=[[],["P265-L01","265","\u7b2c1\u5802","","https://youtu.be/opp0r819AMo","","","","",""]];
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P265-L01",false).reason,"ready_for_dispatch");
+rows[1][4]="https://youtu.be/4UKZH-C0Cq4";
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P265-L01",true).reason,"source_or_manuscript_state_changed");
+rows[1][4]="https://youtu.be/opp0r819AMo"; rows[1][7]="\u5b8c\u6210";
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P265-L01",true).reason,"source_or_manuscript_state_changed");
 console.log("CHINESE_RECOVERY_DIAGNOSTICS_OK");

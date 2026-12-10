@@ -172,7 +172,7 @@ def verify_existing_asr(drive, folders, current_url, workdir, download_audio_fn,
                     artifact = _read_json(drive, folders["transcript"], "segments.json", tmp)
                 except (OSError, ValueError, TypeError):
                     return False, "gemini_transcript_unreadable"
-                if isinstance(artifact, dict) and artifact.get("transcript_source") == "gemini_youtube":
+                if isinstance(artifact, dict) and artifact.get("transcript_source") in ("gemini_youtube", "youtube_native_cc"):
                     if str(artifact.get("task_id") or "") != str(task_id):
                         return False, "gemini_transcript_task_mismatch"
                     original_id = video_id(artifact.get("youtube_url"))
