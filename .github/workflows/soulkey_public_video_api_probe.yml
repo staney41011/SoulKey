@@ -1,0 +1,53 @@
+name: SoulKey Public Video API Probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-public-video-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Test documented public sample then exact course video URLs
+        run: |
+          python -u - <<'PY'
+          import json, os, urllib.request, urllib.error, time
+          key=os.environ.get("GEMINI_API_KEY","")
+          if not key: raise SystemExit("GEMINI_API_KEY missing")
+          model="gemini-3.1-flash-lite"
+          def call(label, video=None):
+              items=[]
+              if video: items.append({"type":"video","uri":video})
+              items.append({"type":"text","text":("Return the language of the spoken audio and a short factual description of the content at 00:10, plus whether you actually heard speech. Do not guess from the title. If unavailable say so. Keep under 60 words." if video else "Reply exactly SOULKEY_API_OK.")})
+              payload={"model":model,"input":items,"generation_config":{"thinking_level":"low","max_output_tokens":180}}
+              req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/interactions",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","x-goog-api-key":key})
+              t=time.monotonic()
+              try:
+                  with urllib.request.urlopen(req,timeout=65) as resp:
+                      data=json.load(resp)
+                  outputs=[c.get("text","") for s in data.get("steps",[]) if s.get("type")=="model_output" for c in s.get("content",[]) if c.get("type")=="text"]
+                  print("PROBE",json.dumps({"label":label,"http":200,"model":model,"seconds":round(time.monotonic()-t,1),"status":data.get("status"),"output":(" ".join(outputs)[:400]).replace(key,"[redacted]"),"usage":data.get("usage")},ensure_ascii=False),flush=True)
+                  return 200
+              except urllib.error.HTTPError as e:
+                  try:
+                      err=json.load(e).get("error",{})
+                      print("PROBE",json.dumps({"label":label,"http":e.code,"status":err.get("status"),"message":str(err.get("message",""))[:300].replace(key,"[redacted]")},ensure_ascii=False),flush=True)
+                  except Exception: print("PROBE",label,"HTTP",e.code,flush=True)
+                  return e.code
+              except Exception as e:
+                  print("PROBE",label,type(e).__name__,flush=True)
+                  return 0
+          # Control request isolates API authentication from video permissions.
+          if call("text_control") != 200: raise SystemExit("Text control failed; stop")
+          result=call("official_public_control","https://www.youtube.com/watch?v=9hE5-98ZeCg")
+          # No repeated permission-denied request; distinct authorized public source checks only.
+          if result not in (200,403): raise SystemExit("Public control unavailable; stop")
+          for task,vid in [("P265-L02","UhEKKwVYYlA"),("P265-L03","5UpQfA0yH04"),("P265-L04","dOz0wc1Ej6g")]:
+              result=call(task,"https://www.youtube.com/watch?v="+vid)
+              if result not in (200,403): break
+          PY
