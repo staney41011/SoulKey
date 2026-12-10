@@ -1,6 +1,14 @@
 name: SoulKey Public Video API Probe
 on:
   workflow_dispatch:
+    inputs:
+      model:
+        description: Gemini video model
+        type: choice
+        options:
+          - gemini-3.8-flash
+          - gemini-3.1-flash-lite
+        default: gemini-3.8-flash
 permissions:
   contents: read
 concurrency:
@@ -11,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     env:
+      PROBE_MODEL: ${{ inputs.model }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
       - name: Test documented public sample then exact course video URLs
@@ -19,7 +28,7 @@ jobs:
           import json, os, urllib.request, urllib.error, time
           key=os.environ.get("GEMINI_API_KEY","")
           if not key: raise SystemExit("GEMINI_API_KEY missing")
-          model="gemini-3.1-flash-lite"
+          model=os.environ["PROBE_MODEL"]
           def call(label, video=None):
               items=[]
               if video: items.append({"type":"video","uri":video})
