@@ -96,7 +96,8 @@ jobs:
           python -m pip install --upgrade pip
           # Pin the known successful 2026-11-30 dispatch client.
           python -m pip install kaggle==2.2.5 kagglesdk==0.1.38
-          python -m pip check
+          # The hosted runner's unrelated system packages may fail global pip check.
+          python -c "from importlib.metadata import version; assert version('kaggle') == '2.2.5' and version('kagglesdk') == '0.1.38'"
 
       - name: Prepare dedicated GPU Worker
         shell: bash
