@@ -1,0 +1,17 @@
+name: SoulKey Native Chinese CC Preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install caption metadata dependencies
+        run: python -m pip install -q 'yt-dlp[default]' 'youtube-transcript-api>=1.2.5,<2' google-api-python-client google-auth
+      - name: Check exact P265 video IDs without publishing
+        run: python -u translation-system/zh_cc_source.py https://youtu.be/UhEKKwVYYlA https://youtu.be/5UpQfA0yH04 https://youtu.be/dOz0wc1Ej6g
