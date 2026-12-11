@@ -25,7 +25,7 @@ def prepare_model(repo,filename):
     volume.commit()
     return {"path":path,"revision":revision}
 
-@app.function(image=gpu_image,gpu="T4",cpu=2,memory=16384,volumes={"/weights":volume},timeout=1200,max_containers=1,scaledown_window=0)
+@app.function(image=gpu_image,gpu="T4",cpu=2,memory=16384,volumes={"/weights":volume},timeout=1200,max_containers=1,scaledown_window=2)
 def proofread(label,path,windows):
     volume.reload()
     binary=shutil.which("llama-server") or "/app/llama-server"
