@@ -66,6 +66,21 @@
   </script>
   <title>SoulKey Studio｜全球翻譯工作台</title>
   <link rel="stylesheet" href="./styles.css?v=20261206-recovery-receipt">
+  <style>
+    .native-intervention-details{margin-top:16px}
+    .native-intervention-details>summary.intervention-title{margin:0;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#f8fafb;cursor:pointer;list-style:none;box-sizing:border-box}
+    .native-intervention-details>summary::-webkit-details-marker{display:none}
+    .native-intervention-details>summary::marker{content:""}
+    .native-intervention-details>summary:focus-visible{outline:2px solid #285c61;outline-offset:3px}
+    .native-intervention-details>summary h4{min-width:0}
+    .native-intervention-details .intervention-toggle-label{display:inline-flex;align-items:center;gap:9px;flex:none;white-space:nowrap}
+    .native-intervention-details .intervention-chevron{width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-4px 2px 0}
+    .native-intervention-details .intervention-collapse,.native-intervention-details[open] .intervention-expand{display:none}
+    .native-intervention-details[open] .intervention-collapse{display:inline}
+    .native-intervention-details[open] .intervention-chevron{transform:rotate(225deg);margin:4px 2px 0}
+    .native-intervention-details[open]>summary{margin-bottom:10px}
+    .native-intervention-details:not([open])>.production-issues{display:none}
+  </style>
 </head>
 <body>
   <div class="shell">
@@ -158,8 +173,13 @@
             <div class="production-section-title"><h4>各堂語言進度</h4><span>六種常用語言</span></div>
             <div class="production-table-scroll"><table class="native-overview-table"><thead><tr><th scope="col">課程</th><th scope="col">英文<span>EN</span></th><th scope="col">西班牙文<span>ES</span></th><th scope="col">泰文<span>TH</span></th><th scope="col">印尼文<span>ID</span></th><th scope="col">高棉文<span>KM</span></th><th scope="col">越南文<span>VI</span></th></tr></thead>
               <tbody id="native-period-rows"></tbody></table></div>
-            <div class="production-section-title intervention-title"><h4>需要介入的任務 <span id="native-issue-count" class="issue-count">—</span></h4><span>按語言獨立接續</span></div>
-            <div id="native-period-blockers" class="production-issues"></div>
+            <details id="native-intervention-details" class="native-intervention-details">
+              <summary class="production-section-title intervention-title">
+                <h4>需要介入的任務 <span id="native-issue-count" class="issue-count">—</span></h4>
+                <span class="intervention-toggle-label"><span class="intervention-expand">展開</span><span class="intervention-collapse">收合</span><span class="intervention-chevron" aria-hidden="true"></span></span>
+              </summary>
+              <div id="native-period-blockers" class="production-issues"></div>
+            </details>
           </section>
           <div class="production-section-title course-list-heading"><h4>課程列表</h4><span>點選課程查看詳細流程</span></div>
           <div id="task-list" class="task-list"></div>
