@@ -1,0 +1,35 @@
+name: SoulKey Transcribe 1 isolated model availability
+on:
+  push:
+    branches: ['research/transcribe-1-20261211']
+    paths: ['.github/workflows/transcribe1_isolated_probe.yml']
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Verify model access without sending audio or generating content
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key=os.environ.get("GEMINI_API_KEY","")
+          if not key:
+              print("MODEL_PROBE missing credential"); raise SystemExit(1)
+          url="https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1"
+          req=urllib.request.Request(url,headers={"x-goog-api-key":key})
+          try:
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  obj=json.load(r)
+                  print("MODEL_PROBE",json.dumps({k:obj.get(k) for k in ("name","displayName","inputTokenLimit","outputTokenLimit","supportedGenerationMethods")}))
+          except urllib.error.HTTPError as e:
+              print("MODEL_PROBE_HTTP",e.code)
+              raise SystemExit(1)
+          except Exception as e:
+              print("MODEL_PROBE_ERROR",type(e).__name__)
+              raise SystemExit(1)
+          PY
