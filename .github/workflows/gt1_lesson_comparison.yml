@@ -55,35 +55,51 @@ jobs:
               dur=float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(p/"audio.flac")]))
               if abs(dur-1831.68)>3: print("GT1_SOURCE_DURATION_MISMATCH",dur); raise SystemExit(1)
               print("GT1_SOURCE_READY",round(dur,2),flush=True)
-              client=genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-              uploaded=None
+              import urllib.request, urllib.error
+              # Prefer original lossless audio when it fits the inline request limit.
+              audio=p/"audio.flac"; mime="audio/flac"
+              if audio.stat().st_size>14_500_000:
+                  audio=p/"audio.mp3"; mime="audio/mpeg"
+                  subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(p/"audio.flac"),"-c:a","libmp3lame","-b:a","64k",str(audio)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              encoded=base64.b64encode(audio.read_bytes()).decode("ascii")
+              inline={"mimeType":mime,"data":encoded}
+              print("GT1_INLINE_READY",mime,audio.stat().st_size,flush=True)
+              t=time.monotonic()
+              def post(url,payload,route):
+                  req=urllib.request.Request(url,data=json.dumps(payload,separators=(",",":")).encode(),headers={"Content-Type":"application/json","x-goog-api-key":os.environ["GEMINI_API_KEY"]})
+                  try:
+                      with urllib.request.urlopen(req,timeout=240) as resp: return json.load(resp)
+                  except urllib.error.HTTPError as e:
+                      msg=""
+                      try: msg=str(json.load(e).get("error",{}).get("message","")).lower()
+                      except Exception: pass
+                      category=next((x for x in ("not found","not supported","not available","permission","quota","invalid","overloaded") if x in msg),"other")
+                      print("GT1_ROUTE_ERROR",route,e.code,category,flush=True); raise
+              baseurl="https://generativelanguage.googleapis.com/v1beta/"
+              route="generateContent"
               try:
-                  uploaded=client.files.upload(file=str(p/"audio.flac"),config=types.UploadFileConfig(mime_type="audio/flac",display_name="isolated-asr-audio"))
-                  for _ in range(30):
-                      st=str(getattr(uploaded,"state","")).upper()
-                      if "PROCESSING" not in st: break
-                      time.sleep(2); uploaded=client.files.get(name=uploaded.name)
-                  if "FAILED" in str(getattr(uploaded,"state","")).upper(): raise RuntimeError("upload_failed")
-                  t=time.monotonic()
-                  response=client.models.generate_content(model="gemini-transcribe-1",contents=[uploaded])
-                  sec=round(time.monotonic()-t,2)
-                  trans=response.text or ""
-                  if not trans.strip(): print("GT1_EMPTY_TRANSCRIPT"); raise SystemExit(1)
-                  finish=str(response.candidates[0].finish_reason) if response.candidates else ""
-                  if not finish.endswith("STOP"): print("GT1_INCOMPLETE",finish); raise SystemExit(1)
-                  usage=response.usage_metadata.model_dump(mode="json") if response.usage_metadata else {}
-                  gold=norm("".join(x["text"] for x in f)); base=norm("".join(x["text"] for x in b)); actual=norm(trans)
-                  stats={"duration_seconds":round(dur,2),"gt1_seconds":sec,"breeze_chars":len(base),"final_chars":len(gold),"gt1_chars":len(actual),"gt1_edit_distance_vs_old":Levenshtein.distance(gold,actual),"gt1_normalized_difference_vs_old":round(Levenshtein.distance(gold,actual)/max(1,len(gold)),6),"breeze_final_identical":base==gold,"usage":{k:v for k,v in usage.items() if isinstance(v,int)},"total_seconds":round(time.monotonic()-start,2)}
-                  private={"stats":stats,"gt1_text":trans,"breeze_segments":b,"final_segments":f}
-                  result=Fernet(base64.urlsafe_b64encode(base64.b64decode(os.environ["RESULT_KEY"]))).encrypt(json.dumps(private,ensure_ascii=False).encode("utf-8"))
-                  pathlib.Path("gt1-result.enc").write_bytes(result)
-                  print("GT1_STATS",json.dumps(stats),flush=True)
-              except Exception as e:
-                  print("GT1_ERROR",type(e).__name__,getattr(e,"code",None),getattr(e,"status",None)); raise SystemExit(1)
-              finally:
-                  if uploaded:
-                      try: client.files.delete(name=uploaded.name)
-                      except Exception: print("GT1_TEMP_UPLOAD_CLEANUP_FAILED")
+                  data=post(baseurl+"models/gemini-transcribe-1:generateContent",{"contents":[{"parts":[{"inlineData":inline}]}]},route)
+                  candidates=data.get("candidates") or []
+                  if not candidates or candidates[0].get("finishReason")!="STOP": print("GT1_INCOMPLETE"); raise SystemExit(1)
+                  trans="".join(x.get("text","") for x in candidates[0].get("content",{}).get("parts",[]) if not x.get("thought"))
+                  usage=data.get("usageMetadata",{})
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise SystemExit(1)
+                  route="interactions"
+                  try: data=post(baseurl+"interactions",{"model":"gemini-transcribe-1","input":[{"type":"audio","mime_type":mime,"data":encoded}]},route)
+                  except urllib.error.HTTPError: raise SystemExit(1)
+                  if data.get("status")!="completed": print("GT1_INCOMPLETE",data.get("status")); raise SystemExit(1)
+                  trans="".join(x.get("text","") for step in data.get("steps",[]) if step.get("type")=="model_output" for x in step.get("content",[]) if x.get("type")=="text")
+                  if not trans: trans="".join(x.get("text","") for x in data.get("outputs",[]) if x.get("type")=="text")
+                  usage=data.get("usage",{})
+              if not trans.strip(): print("GT1_EMPTY_TRANSCRIPT"); raise SystemExit(1)
+              sec=round(time.monotonic()-t,2)
+              gold=norm("".join(x["text"] for x in f)); base=norm("".join(x["text"] for x in b)); actual=norm(trans)
+              stats={"route":route,"audio_mime":mime,"duration_seconds":round(dur,2),"gt1_seconds":sec,"breeze_chars":len(base),"final_chars":len(gold),"gt1_chars":len(actual),"gt1_edit_distance_vs_old":Levenshtein.distance(gold,actual),"gt1_normalized_difference_vs_old":round(Levenshtein.distance(gold,actual)/max(1,len(gold)),6),"breeze_final_identical":base==gold,"usage":{k:v for k,v in usage.items() if isinstance(v,int)},"total_seconds":round(time.monotonic()-start,2)}
+              private={"stats":stats,"gt1_text":trans,"breeze_segments":b,"final_segments":f}
+              result=Fernet(base64.urlsafe_b64encode(base64.b64decode(os.environ["RESULT_KEY"]))).encrypt(json.dumps(private,ensure_ascii=False).encode("utf-8"))
+              pathlib.Path("gt1-result.enc").write_bytes(result)
+              print("GT1_STATS",json.dumps(stats),flush=True)
           PY
       - name: Save encrypted experiment only
         uses: actions/upload-artifact@v4
