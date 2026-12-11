@@ -1,0 +1,94 @@
+name: SoulKey GT1 isolated lesson comparison
+on:
+  push:
+    branches: ['research/transcribe-1-20261211']
+    paths: ['.github/workflows/gt1_lesson_comparison.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      VIDEO_ID: ${{ secrets.GT1_P265L01_VIDEO_ID }}
+      BREEZE_ID: ${{ secrets.GT1_P265L01_BREEZE_ID }}
+      FINAL_ID: ${{ secrets.GT1_P265L01_FINAL_ID }}
+      RESULT_KEY: ${{ secrets.GT1_P265L01_RESULT_KEY }}
+    steps:
+      - name: Install isolated CPU dependencies
+        run: |
+          python -m pip install -q google-genai gdown rapidfuzz opencc-python-reimplemented cryptography
+          command -v ffmpeg >/dev/null || sudo apt-get install -y -qq ffmpeg
+      - name: Read authorized source, transcribe once, and compare privately
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import base64, json, os, pathlib, re, subprocess, tempfile, time, unicodedata, contextlib, io
+          import gdown
+          from google import genai
+          from google.genai import types
+          from rapidfuzz.distance import Levenshtein
+          from opencc import OpenCC
+          from cryptography.fernet import Fernet
+          required=("GEMINI_API_KEY","VIDEO_ID","BREEZE_ID","FINAL_ID","RESULT_KEY")
+          if not all(os.getenv(k) for k in required):
+              print("GT1_MISSING_TEST_INPUT"); raise SystemExit(1)
+          def get(idkey,path):
+              try:
+                  with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                      p=gdown.download(id=os.environ[idkey],output=str(path),quiet=True)
+                  if not p or not path.exists() or path.stat().st_size==0: raise ValueError()
+              except Exception:
+                  print("GT1_SOURCE_READ_FAILED",idkey); raise SystemExit(1)
+          cc=OpenCC('t2s')
+          def norm(s):
+              return ''.join(c for c in cc.convert(unicodedata.normalize("NFKC",s)).lower() if c.isalnum())
+          start=time.monotonic()
+          with tempfile.TemporaryDirectory() as td:
+              p=pathlib.Path(td)
+              get("VIDEO_ID",p/"source.mp4"); get("BREEZE_ID",p/"breeze.json"); get("FINAL_ID",p/"final.json")
+              b=json.loads((p/"breeze.json").read_text())["segments"]
+              f=json.loads((p/"final.json").read_text())["segments"]
+              if len(b)!=430 or len(f)!=430: print("GT1_REFERENCE_CHANGED"); raise SystemExit(1)
+              subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(p/"source.mp4"),"-vn","-ac","1","-ar","16000","-c:a","flac",str(p/"audio.flac")],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              dur=float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(p/"audio.flac")]))
+              if abs(dur-1831.68)>3: print("GT1_SOURCE_DURATION_MISMATCH",dur); raise SystemExit(1)
+              print("GT1_SOURCE_READY",round(dur,2),flush=True)
+              client=genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+              uploaded=None
+              try:
+                  uploaded=client.files.upload(file=str(p/"audio.flac"),config=types.UploadFileConfig(mime_type="audio/flac",display_name="isolated-asr-audio"))
+                  for _ in range(30):
+                      st=str(getattr(uploaded,"state","")).upper()
+                      if "PROCESSING" not in st: break
+                      time.sleep(2); uploaded=client.files.get(name=uploaded.name)
+                  if "FAILED" in str(getattr(uploaded,"state","")).upper(): raise RuntimeError("upload_failed")
+                  t=time.monotonic()
+                  response=client.models.generate_content(model="gemini-transcribe-1",contents=[uploaded])
+                  sec=round(time.monotonic()-t,2)
+                  trans=response.text or ""
+                  if not trans.strip(): print("GT1_EMPTY_TRANSCRIPT"); raise SystemExit(1)
+                  finish=str(response.candidates[0].finish_reason) if response.candidates else ""
+                  if not finish.endswith("STOP"): print("GT1_INCOMPLETE",finish); raise SystemExit(1)
+                  usage=response.usage_metadata.model_dump(mode="json") if response.usage_metadata else {}
+                  gold=norm("".join(x["text"] for x in f)); base=norm("".join(x["text"] for x in b)); actual=norm(trans)
+                  stats={"duration_seconds":round(dur,2),"gt1_seconds":sec,"breeze_chars":len(base),"final_chars":len(gold),"gt1_chars":len(actual),"gt1_edit_distance_vs_old":Levenshtein.distance(gold,actual),"gt1_normalized_difference_vs_old":round(Levenshtein.distance(gold,actual)/max(1,len(gold)),6),"breeze_final_identical":base==gold,"usage":{k:v for k,v in usage.items() if isinstance(v,int)},"total_seconds":round(time.monotonic()-start,2)}
+                  private={"stats":stats,"gt1_text":trans,"breeze_segments":b,"final_segments":f}
+                  result=Fernet(base64.urlsafe_b64encode(base64.b64decode(os.environ["RESULT_KEY"]))).encrypt(json.dumps(private,ensure_ascii=False).encode("utf-8"))
+                  pathlib.Path("gt1-result.enc").write_bytes(result)
+                  print("GT1_STATS",json.dumps(stats),flush=True)
+              except Exception as e:
+                  print("GT1_ERROR",type(e).__name__,getattr(e,"code",None),getattr(e,"status",None)); raise SystemExit(1)
+              finally:
+                  if uploaded:
+                      try: client.files.delete(name=uploaded.name)
+                      except Exception: print("GT1_TEMP_UPLOAD_CLEANUP_FAILED")
+          PY
+      - name: Save encrypted experiment only
+        uses: actions/upload-artifact@v4
+        with:
+          name: gt1-isolated-encrypted-result
+          path: gt1-result.enc
+          retention-days: 1
+          if-no-files-found: error
