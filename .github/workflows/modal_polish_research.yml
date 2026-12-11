@@ -2,7 +2,7 @@ name: SoulKey Modal open-weight Chinese proofreading research
 on:
   push:
     branches: ['research/transcribe-1-20261211']
-    paths: ['.github/workflows/modal_polish_research.yml']
+    paths: ['.github/workflows/modal_polish_research.yml', 'translation-system/modal_polish_research.py']
 permissions:
   contents: read
   actions: read
