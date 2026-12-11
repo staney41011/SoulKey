@@ -1,0 +1,43 @@
+name: SoulKey Modal open-weight Chinese proofreading research
+on:
+  push:
+    branches: ['research/transcribe-1-20261211']
+    paths: ['.github/workflows/modal_polish_research.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cohere-nano-encrypted-result
+          run-id: 48696055620
+          github-token: ${{ github.token }}
+          path: input-l01
+      - uses: actions/download-artifact@v4
+        with:
+          name: cohere-nano-l02-encrypted-result
+          run-id: 48697569328
+          github-token: ${{ github.token }}
+          path: input-l02
+      - name: Install Modal client
+        run: python -m pip install -q 'modal==1.7.0' cryptography
+      - name: Run private open-weight model benchmark
+        env:
+          MODAL_API: ${{ secrets.MODAL_API }}
+          RESULT_KEY: ${{ secrets.GT1_P265L01_RESULT_KEY }}
+        run: python -u translation-system/modal_polish_research.py
+      - name: Save encrypted research outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modal-polish-encrypted-result
+          path: '*-polish.enc'
+          retention-days: 3
+          if-no-files-found: warn
