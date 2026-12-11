@@ -1077,7 +1077,7 @@ function doPost(e) {
         source: "soulkey-bridge",
         type: "status_result",
         ok: !!taskIds.length,
-        tasks: taskIds.length ? readLatestStatuses_(taskIds) : {},
+        tasks: taskIds.length ? readStatusesWithCancelledCcRecovery_(taskIds) : {},
         server_time: new Date().toISOString()
       });
     }
@@ -1161,7 +1161,7 @@ function bridgeRequest(request) {
         source: "soulkey-bridge",
         type: "status_result",
         ok: !!taskIds.length,
-        tasks: taskIds.length ? readLatestStatuses_(taskIds) : {},
+        tasks: taskIds.length ? readStatusesWithCancelledCcRecovery_(taskIds) : {},
         server_time: new Date().toISOString()
       };
     }
@@ -7396,4 +7396,81 @@ function soulkeyCcSourceRequest_(action,req) {
     result.error=/^[a-z0-9_]+$/.test(code)?code:"cc_source_operation_failed";
     return result;
   }finally{if(locked)lock.releaseLock();}
+}
+
+/** One-time recovery of the known cancelled P265-L01 legacy English run.
+ * Never retire an unconfirmed, newer or active job. Do not touch manuscripts.
+ * Only an authenticated Studio status request can enter this routine.
+ */
+function readStatusesWithCancelledCcRecovery_(taskIds){
+  if(taskIds.indexOf("P265-L01")>=0){
+    try{soulkeyRecoverCancelledCc265_();}
+    catch(e){Logger.log("[CC-RECOVERY] "+String(e&&e.message||e).slice(0,160));}
+  }
+  return readLatestStatuses_(taskIds);
+}
+function soulkeyRecoverCancelledCc265_(){
+  const id="P265-L01",runId="48675194097",oldPrefix="job_uScb-4Rk",
+    marker="SOULKEY_CC_CANCEL_RECOVERED_48675194097";
+  const props=PropertiesService.getScriptProperties();
+  if(props.getProperty(marker))return;
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return;
+  let retry=false,token="";
+  try{
+    if(props.getProperty(marker))return;
+    const sheet=getStatusSheet_(),last=sheet.getLastRow(),count=Math.min(200,last-1);
+    if(count<=0)return;
+    const rows=sheet.getRange(last-count+1,1,count,13).getDisplayValues()
+      .filter(function(r){return r[0]===id&&r[1]==="en";});
+    const queued=rows.filter(function(r){return r[2]==="queued";}).pop();
+    const latest=rows[rows.length-1];
+    if(!queued||queued[3]!==runId||!latest||latest[2]!=="running")return;
+    if(!rows.some(function(r){return r[3]==="web-"+oldPrefix&&r[2]==="running";}))return;
+    token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
+    if(!token)return;
+    const resp=UrlFetchApp.fetch("https://api.github.com/repos/"+OWNER+"/"+REPO+"/actions/runs/"+runId,{
+      headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json"},
+      muteHttpExceptions:true});
+    if(resp.getResponseCode()!==200)return; // no writes on 403/503
+    const run=JSON.parse(resp.getContentText());
+    if(String(run.id)!==runId||run.status!=="completed"||run.conclusion!=="cancelled"||
+       String(run.path||"").split("@")[0]!==".github/workflows/kaggle_web_job.yml")return;
+    const all=props.getProperties(),oldJobs=[];
+    for(const k of Object.keys(all)){
+      if(!k.startsWith("JOB_job_"))continue;
+      let j;try{j=JSON.parse(all[k]);}catch(_){continue;}
+      if(j.task_id!==id||j.stage!=="en")continue;
+      if(k.slice(4).startsWith(oldPrefix)){
+        if(j.lang!=="cc-refresh")return;
+        oldJobs.push(k.slice(4));
+      }else if(new Date(j.expires_at).getTime()>Date.now())return;
+    }
+    if(oldJobs.length>1)return;
+    const key=dispatchLeaseKey_(id,"en","cc-refresh","");
+    let lease=null;try{lease=JSON.parse(props.getProperty(key)||"null");}catch(_){return;}
+    if(lease&&(!String(lease.nonce||"").startsWith(oldPrefix)||
+       (oldJobs.length&&lease.nonce!==oldJobs[0])))return;
+    const task=readTasks_().find(function(t){return t.id===id;});
+    if(!task||task.course_uid!=="SKC-000051"||soulkeyDriveSourceVideoId_(task.url)!=="opp0r819AMo")return;
+    const folders=lessonFolders_(id);
+    if(!cachedFileId_(folders.transcript,"zh-TW.final.json"))return;
+    const existing=["en.final.json","en.review.draft.json","en.json"].some(function(n){
+      return !!cachedFileId_(folders.translation,n);
+    })||!!cachedFileId_(folders.source,"youtube.en.json");
+    oldJobs.forEach(function(n){props.deleteProperty("JOB_"+n);});
+    if(lease)props.deleteProperty(key);
+    appendExecutionStatus_(id,"en","error","cancelled-"+runId,"",
+      "舊版英文任務已取消；已解除派工鎖，未變更稿件。","","", "legacy_run_cancelled","","","");
+    // Mark before dispatch: ambiguous dispatch responses never trigger automatic repeats.
+    props.setProperty(marker,"reconciled");
+    retry=!existing&&String(task.en||"")!=="完成";
+  }finally{lock.releaseLock();}
+  if(!retry)return;
+  const d=dispatchWorkflowIdempotently_(token,id,"en","cc-refresh","");
+  if(d.ok&&!d.duplicate){
+    appendExecutionStatus_(id,"en","queued",String(d.workflow_run_id||d.nonce.slice(0,12)),0,
+      "舊任務已解除；已重新送出 Supadata CC 擷取","","","","","","");
+    props.setProperty(marker,"redispatched");
+  }
 }
