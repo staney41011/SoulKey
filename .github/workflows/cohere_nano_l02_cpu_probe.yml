@@ -1,0 +1,98 @@
+name: SoulKey Cohere Nano CPU lesson 2 benchmark
+on:
+  push:
+    branches: ['research/transcribe-1-20261211']
+    paths: ['.github/workflows/cohere_nano_l02_cpu_probe.yml']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      VIDEO_ID: ${{ secrets.NANO_P265L02_VIDEO_ID }}
+      BREEZE_ID: ${{ secrets.NANO_P265L02_BREEZE_ID }}
+      FINAL_ID: ${{ secrets.NANO_P265L02_FINAL_ID }}
+      RESULT_KEY: ${{ secrets.GT1_P265L01_RESULT_KEY }}
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+    steps:
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q 'git+https://github.com/huggingface/transformers.git' gdown rapidfuzz opencc-python-reimplemented cryptography librosa soundfile
+          command -v ffmpeg >/dev/null || sudo apt-get install -y -qq ffmpeg
+      - name: Benchmark real course without external inference API
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import base64, json, os, pathlib, subprocess, tempfile, time, unicodedata, contextlib, io, traceback
+          import gdown, torch, soundfile as sf
+          from transformers import AutoProcessor, AutoModelForSpeechSeq2Seq
+          from rapidfuzz.distance import Levenshtein
+          from opencc import OpenCC
+          from cryptography.fernet import Fernet
+          if not all(os.getenv(k) for k in ("VIDEO_ID","BREEZE_ID","FINAL_ID","RESULT_KEY")): raise SystemExit("Missing isolated inputs")
+          def get(idkey,path):
+              try:
+                  with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                      p=gdown.download(id=os.environ[idkey],output=str(path),quiet=True)
+                  if not p or not path.exists() or path.stat().st_size==0: raise ValueError()
+              except Exception:
+                  print("NANO_SOURCE_READ_FAILED",idkey); raise SystemExit(1)
+          cc=OpenCC('t2s')
+          def norm(s): return ''.join(c for c in cc.convert(unicodedata.normalize("NFKC",s)).lower() if c.isalnum())
+          enc=Fernet(base64.urlsafe_b64encode(base64.b64decode(os.environ["RESULT_KEY"])))
+          def save(name,data):
+              pathlib.Path(name).write_bytes(enc.encrypt(json.dumps(data,ensure_ascii=False).encode()))
+          mid="CohereLabs/cohere-transcribe-2.0-nano"
+          revision="5c711e69110b7a9759876fe2e1ad4d831ab7bdc8"
+          torch.set_num_threads(min(4,os.cpu_count() or 2))
+          print("NANO_CPU",os.cpu_count(),"torch",torch.__version__,flush=True)
+          with tempfile.TemporaryDirectory() as td:
+              p=pathlib.Path(td)
+              get("VIDEO_ID",p/"source.mp4"); get("BREEZE_ID",p/"breeze.json"); get("FINAL_ID",p/"final.json")
+              b=json.loads((p/"breeze.json").read_text())["segments"]
+              f=json.loads((p/"final.json").read_text())["segments"]
+              subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(p/"source.mp4"),"-vn","-ac","1","-ar","16000","-c:a","pcm_s16le",str(p/"audio.wav")],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              audio,sr=sf.read(str(p/"audio.wav"),dtype="float32")
+              dur=len(audio)/sr
+              expected=json.loads((p/"breeze.json").read_text()).get("quality",{}).get("duration_seconds")
+              if expected is None or abs(dur-float(expected))>3: raise SystemExit("Unexpected duration")
+              print("NANO_REFERENCE",len(b),len(f),"identical",b==f,flush=True)
+              print("NANO_SOURCE_READY",round(dur,2),flush=True)
+              t=time.monotonic()
+              processor=AutoProcessor.from_pretrained(mid,revision=revision)
+              model=AutoModelForSpeechSeq2Seq.from_pretrained(mid,revision=revision,dtype=torch.float32).eval()
+              print("NANO_MODEL_READY",round(time.monotonic()-t,2),flush=True)
+              rows=[]
+              for start in range(0,int(dur)+1,120):
+                  end=min(start+120,dur)
+                  if end-start<0.1: break
+                  clip=p/"clip.wav"; sf.write(str(clip),audio[int(start*sr):int(end*sr)],sr)
+                  t=time.monotonic()
+                  inputs=processor.apply_transcription_request(str(clip),language="zh",transcript_mode="verbatim").to(model.device,dtype=model.dtype)
+                  with torch.inference_mode(): out=model.generate(**inputs)
+                  txt=processor.decode(out,skip_special_tokens=True,audio_chunk_index=inputs["audio_chunk_index"])[0]
+                  if not isinstance(txt,str): raise TypeError("Unexpected transcription output")
+                  elapsed=round(time.monotonic()-t,2)
+                  rows.append({"start":start,"end":end,"text":txt,"seconds":elapsed})
+                  old=norm("".join(x["text"] for x in b if start<=((x["start"]+x["end"])/2)<end))
+                  new=norm(txt)
+                  stats={"start":start,"end":round(end,2),"seconds":elapsed,"rtf":round(elapsed/(end-start),4),"breeze_chars":len(old),"nano_chars":len(new),"difference_vs_old":round(Levenshtein.distance(old,new)/max(1,len(old)),4)}
+                  print("NANO_CHUNK",json.dumps(stats),flush=True)
+                  save("nano-partial.enc",{"model":mid,"revision":revision,"rows":rows,"breeze_segments":b,"final_segments":f})
+              old=norm("".join(x["text"] for x in b)); new=norm("".join(x["text"] for x in rows))
+              secs=sum(x["seconds"] for x in rows)
+              stats={"duration_seconds":round(dur,2),"inference_seconds":round(secs,2),"rtf":round(secs/dur,4),"breeze_chars":len(old),"nano_chars":len(new),"normalized_difference_vs_old":round(Levenshtein.distance(old,new)/max(1,len(old)),6),"chunks":len(rows)}
+              save("nano-result.enc",{"stats":stats,"model":mid,"revision":revision,"rows":rows,"breeze_segments":b,"final_segments":f})
+              print("NANO_STATS",json.dumps(stats),flush=True)
+          PY
+      - name: Save encrypted results only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohere-nano-l02-encrypted-result
+          path: nano-*.enc
+          retention-days: 3
+          if-no-files-found: warn
