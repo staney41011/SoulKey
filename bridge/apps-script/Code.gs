@@ -109,6 +109,12 @@ function doPost(e) {
       // reconciliation key. Never expose the ScriptApp trigger controls publicly.
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
+      if(nativeSheetsAction==="source_repair_p265l04"){
+        if(String(e.parameter.native_sheets_task||"")!=="P265-L04")return json_({ok:false,reason:"outside_incident_scope"});
+        const mode=String(e.parameter.repair_mode||"");
+        if(mode!=="inspect"&&mode!=="apply")return json_({ok:false,reason:"invalid_repair_mode"});
+        return json_(soulkeyRepairP265L04_(mode==="apply"));
+      }
       if(nativeSheetsAction){
         if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe","zh_audio_recovery","zh_audio_recovery_status","zh_audio_recovery_retire_unstarted"].indexOf(nativeSheetsAction)<0)
           return json_({ok:false,stage:"native_sheets",reason:"invalid_action"});
@@ -7473,4 +7479,142 @@ function soulkeyRecoverCancelledCc265_(){
       "舊任務已解除；已重新送出 Supadata CC 擷取","","","","","","");
     props.setProperty(marker,"redispatched");
   }
+}
+
+
+/** One incident, exact identity, signed operator only. Preserve previous revision. */
+function soulkeyRepairP265L04_(apply){
+  const id="P265-L04",uid="SKC-000048",vid="NXuDF-gyeXc",old="dOz0wc1Ej6g";
+  const rootId="16NWP0QaFeIzUE0Y3gsXlIpLaEi97nB-P";
+  const names=["00_\u4f86\u6e90\u8cc7\u8a0a","01_\u4e2d\u6587\u9010\u5b57\u7a3f","02_\u7ffb\u8b6f\u7a3f","03_\u5b57\u5e55","04_\u97f3\u6a94","05_\u5b8c\u6210\u5f71\u7247"];
+  const origIds=["1SHMmyGnKCAvjilZ0BUtU3Idd2QZ1jJXL","1zktflzdVIR3IH3iuVwvy-1R_Z_IGj5s6","1meHd4KakjTWoj_H6ya8mzsow_nXV2vNc","157SKgdTDbPpb-6BVQY6YHiOnaxqhqxFY","1Bv-bwJDelz2ddj3IN8d3wnUABzVllL5m","1hfc6odCEK6pWfeY-Anz30oRhvovptbN6"];
+  const mark="SOULKEY_SOURCE_REPAIR_20261212_"+id;
+  const archivedId="ARCHIVED_"+id+"_"+old;
+  const props=PropertiesService.getScriptProperties();
+  const lock=LockService.getScriptLock();
+  let phase="preflight",out={ok:false,task_id:id},dispatch=false;
+  try{
+    lock.waitLock(30000);
+    const book=SpreadsheetApp.openById(CONTROL_SHEET_ID);
+    const tab=book.getSheetByName(TASK_SHEET_NAME),rr=tab.getDataRange().getDisplayValues();
+    const hits=rr.map((r,i)=>({r:r,i:i+1})).filter(x=>x.r[0]===id);
+    if(hits.length!==1)throw Error("task_not_unique");
+    const row=hits[0].r,ri=hits[0].i;
+    if(row[20]!==uid||row[4]!=="https://youtu.be/"+vid||Number(row[1])!==265||!/^(\u7b2c)?4(\u5802)?$/.test(String(row[2]))||
+        row.slice(7,18).some(Boolean))throw Error("source_or_manuscript_state_changed");
+    const all=props.getProperties();
+    let prior=null;
+    try{prior=JSON.parse(all[mark]||"null");}catch(_){throw Error("archive_marker_invalid");}
+    if(prior&&prior.dispatched){return {ok:true,task_id:id,reason:"already_dispatched",archive_id:prior.archive_id,workflow_run_id:prior.workflow_run_id||null};}
+    const active=Object.keys(all).filter(k=>{
+      if(!k.startsWith("JOB_")||k.startsWith("JOB_DISPATCH_"))return false;
+      try{const j=JSON.parse(all[k]);return j.task_id===id&&Date.parse(j.expires_at)>Date.now();}catch(_){return false;}
+    });
+    if(active.length)throw Error("active_worker_present");
+    // Verify latest observed execution is terminal, before touching any source.
+    const status=book.getSheetByName(STATUS_SHEET_NAME).getDataRange().getDisplayValues().filter(r=>r[0]===id&&r[1]==="zh");
+    if(!status.length||status[status.length-1][2]!=="error")throw Error("zh_latest_not_terminal_error");
+    const root=DriveApp.getFolderById(rootId),current=lessonFolders_(id);
+    if(current.lesson.getId()!==rootId)throw Error("lesson_folder_mismatch");
+    const registries=["CC\u5b57\u5e55\u4f86\u6e90","\u539f\u59cb\u5f71\u7247\u4f86\u6e90"].map(n=>{
+      const t=book.getSheetByName(n);const a=t.getDataRange().getDisplayValues();
+      const h=a.map((r,i)=>({r:r,i:i+1})).filter(x=>x.r[0]===uid);
+      if(h.length!==1||![old,vid].includes(h[0].r[2]))throw Error("registry_changed");
+      return {tab:t,row:h[0].i,value:h[0].r.slice(0,4)};
+    });
+    const archiveName="99_\u820a\u4f86\u6e90\u5c01\u5b58_"+old+"_20261212";
+    let archive=null;
+    const ai=root.getFoldersByName(archiveName);
+    if(ai.hasNext()){archive=ai.next();if(ai.hasNext())throw Error("duplicate_archive");}
+    if(prior&&(!archive||archive.getId()!==prior.archive_id))throw Error("archive_marker_mismatch");
+    if(!prior&&archive)throw Error("archive_exists_without_marker");
+    const sub=origIds.map((f,i)=>{
+      const folder=DriveApp.getFolderById(f);
+      if(folder.getName()!==names[i])throw Error("old_folder_name_changed");
+      const parent=folder.getParents();const p=parent.hasNext()?parent.next().getId():"";
+      if(p!==rootId&&(!archive||p!==archive.getId()))throw Error("old_folder_parent_changed");
+      return {folder:folder,parent:p};
+    });
+    const translation=sub[2].folder;
+    const classroom=[];
+    ["en","es","th","id","km","vi"].forEach(lang=>{
+      const it=translation.getFilesByName("sheets.native_playback."+lang+".json");
+      if(!it.hasNext())throw Error("playback_receipt_missing");
+      const r=JSON.parse(it.next().getBlob().getDataAsString("UTF-8"));
+      const file=DriveApp.getFileById(r.dest_mp3_id),m=skPlaybackOwned_(file);
+      if(!m||m.task!==id||m.lang!==lang||m.source_mp3_id!==r.source_mp3_id)throw Error("playback_owner_mismatch");
+      classroom.push({lang:lang,file:file,marker:m});
+    });
+    const rowTabs=[["AppsScript\u521d\u8b6f",0],["AppsScript\u521d\u8b6f\u4efb\u52d9",0],["\u82f1\u6587\u4eba\u5de5\u5b9a\u7a3f",0],["\u82f1\u6587\u5b9a\u7a3f\u5099\u5b58",0],["\u82f1\u6587\u5b9a\u7a3f\u7d22\u5f15",0],["\u4e2d\u6587\u4eba\u5de5\u5b9a\u7a3f\u5099\u5b58",0],["\u4e2d\u6587\u4eba\u5de5\u5b9a\u7a3f\u7d22\u5f15",0],["\u7ffb\u8b6f\u5de5\u4f5c\u4f47\u5217",1],["\u591a\u8a9e\u7ffb\u8b6f\u7d50\u679c",0],["\u7ffb\u8b6fQA\u7d00\u9304",1],["YouTube CC \u4efb\u52d9",1],["YouTube CC \u6210\u679c",1]];
+    const changes=rowTabs.map(x=>{
+      const t=book.getSheetByName(x[0]);
+      if(!t)return {tab:null,col:x[1],rows:[]};
+      const h=t.getRange(1,x[1]+1,Math.max(1,t.getLastRow()),1).getDisplayValues();
+      return {tab:t,col:x[1],rows:h.map((a,i)=>a[0]===id?i+1:0).filter(Boolean)};
+    });
+    out={ok:true,task_id:id,reason:"ready",folders:sub.length,classroom:classroom.length,old_translation_rows:changes[0].rows.length,stale_registries:registries.filter(x=>x.value[2]===old).length,new_cc_registered:registries[0].value[2]===vid&&!!registries[0].value[3],new_drive_registered:registries[1].value[2]===vid&&!!registries[1].value[3]};
+    if(!apply)return out;
+    phase="archive";
+    if(!archive){
+      archive=root.createFolder(archiveName);
+      // Registry and task metadata only. Old folders preserve all source and derivative bytes.
+      archive.createFile("source-revision-manifest.json",JSON.stringify({task_id:id,course_uid:uid,old_video_id:old,new_video_id:vid,archived_at:new Date().toISOString(),registries:registries.map(x=>({sheet:x.tab.getName(),row:x.row,values:x.value})),task_row:row,old_folders:origIds,old_classroom:classroom.map(x=>({lang:x.lang,id:x.file.getId(),name:x.file.getName()})),archived_row_id:archivedId},null,2),MimeType.PLAIN_TEXT);
+      prior={archive_id:archive.getId(),created_at:new Date().toISOString()};
+      props.setProperty(mark,JSON.stringify(prior));
+    }
+    // Archive classroom copies by stable owner marker; direct file IDs are preserved.
+    const className="classroom-old-source";
+    const ci=archive.getFoldersByName(className);
+    const classFolder=ci.hasNext()?ci.next():archive.createFolder(className);
+    classroom.forEach(x=>{
+      x.file.setName(skPlaybackHistoryName_(x.file,x.marker));
+      x.file.moveTo(classFolder);
+    });
+    sub.forEach((x,i)=>{
+      if(x.parent===rootId)x.folder.moveTo(archive);
+      const it=root.getFoldersByName(names[i]);
+      if(!it.hasNext())root.createFolder(names[i]);
+      else {const f=it.next();if(it.hasNext()||f.getId()===origIds[i])throw Error("new_folder_not_unique");}
+    });
+    phase="archive_rows";
+    changes.forEach(x=>{
+      if(!x.tab||!x.rows.length)return;
+      const ranges=x.rows.map(i=>x.tab.getRange(i,x.col+1).getA1Notation());
+      // Keep rows and all manuscript values, only retire their active task key.
+      x.tab.getRangeList(ranges).setValue(archivedId);
+    });
+    phase="registry";
+    registries.forEach(x=>{
+      if(x.value[2]===old)x.tab.getRange(x.row,3,1,2).setValues([[vid,""]]);
+    });
+    phase="invalidate";
+    skShareInvalidate_(id);
+    const token=props.getProperty(reviewShareTaskKey_(id));
+    if(token)props.deleteProperty(reviewShareTokenKey_(token));
+    props.deleteProperty(reviewShareTaskKey_(id));
+    SK_AUDIO_LANGUAGES.forEach(lang=>props.deleteProperty(soulkeyStudioRecoveryKey_(id,lang)));
+    props.deleteProperty("SOULKEY_EN_CACHE_PENDING_"+id);
+    ["FINAL","PUBLISHED","PENDING"].forEach(k=>props.deleteProperty(chineseReviewCacheRevisionKey_(id,k)));
+    const cache=CacheService.getScriptCache();
+    names.forEach(n=>cache.remove("folder-id-v2:"+rootId+":"+n));
+    clearScheduleCaches_([id],[{period:265,lesson:4}]);
+    tab.getRange(ri,19,1,2).setValues([[nowText_(),"\u820a\u4f86\u6e90\u5df2\u5c01\u5b58\uff1b\u65b0\u5f71\u7247\u91cd\u65b0\u8fa8\u8b58\uff0cCC\u65b0\u7db2\u5740\u5f85\u78ba\u8a8d"]]);
+    SpreadsheetApp.flush();
+    const currentNew=lessonFolders_(id);
+    if(origIds.includes(currentNew.transcript.getId())||origIds.includes(currentNew.translation.getId())||origIds.includes(currentNew.source.getId()))throw Error("cache_not_invalidated");
+    if(cachedFileId_(currentNew.transcript,"segments.json")||cachedFileId_(currentNew.translation,"en.final.json"))throw Error("new_folder_not_empty");
+    out.archive_id=archive.getId();out.reason="archived_ready_for_dispatch";prior.archived=true;props.setProperty(mark,JSON.stringify(prior));dispatch=true;
+  }catch(e){
+    return {ok:false,task_id:id,reason:phase+":"+String(e&&e.message||e).replace(/[^a-zA-Z0-9_:]/g,"").slice(0,100)};
+  }finally{if(lock.hasLock())lock.releaseLock();}
+  if(dispatch){
+    const p=JSON.parse(props.getProperty(mark)||"{}");
+    const result=dispatchWorkflowIdempotently_(String(props.getProperty("GITHUB_TOKEN")||""),id,"zh","","");
+    if(!result.ok)return Object.assign(out,{ok:false,reason:"dispatch_failed_after_archive"});
+    if(result.duplicate)return Object.assign(out,{ok:false,reason:"dispatch_duplicate_unconfirmed"});
+    p.dispatched=true;p.workflow_run_id=result.workflow_run_id||null;props.setProperty(mark,JSON.stringify(p));
+    try{appendExecutionStatus_(id,"zh","queued",String(result.workflow_run_id||result.nonce.slice(0,12)),0,"\u65b0\u4f86\u6e90\u91cd\u65b0\u8fa8\u8b58\uff1b\u820a\u7248\u5df2\u5c01\u5b58","","","","","","");}catch(_){}
+    out.reason="archived_and_dispatched";out.workflow_run_id=p.workflow_run_id;
+  }
+  return out;
 }

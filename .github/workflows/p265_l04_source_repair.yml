@@ -1,0 +1,32 @@
+name: P265 L04 Source Revision Repair
+on:
+  push:
+    branches: [repair/p265-l04-source-20261212]
+    paths: [.github/workflows/p265_l04_source_repair.yml]
+permissions:
+  contents: read
+concurrency:
+  group: p265-l04-source-repair-once
+  cancel-in-progress: false
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify then execute exact signed source revision repair
+        env:
+          AUDIO_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$AUDIO_KEY"
+          URL='https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec'
+          for MODE in inspect apply; do
+            curl -fsSL --max-time 330 --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=source_repair_p265l04" --data-urlencode "native_sheets_task=P265-L04" --data-urlencode "repair_mode=$MODE" "$URL" > "$RUNNER_TEMP/repair.json"
+            python - "$RUNNER_TEMP/repair.json" "$MODE" <<'PY'
+          import json,sys
+          r=json.load(open(sys.argv[1]))
+          print("SOURCE_REPAIR",sys.argv[2],{k:r.get(k) for k in ("ok","task_id","reason","folders","classroom","old_translation_rows","stale_registries","new_cc_registered","new_drive_registered","archive_id","workflow_run_id")},flush=True)
+          if not r.get("ok") or r.get("task_id")!="P265-L04":raise SystemExit(1)
+          PY
+          done
