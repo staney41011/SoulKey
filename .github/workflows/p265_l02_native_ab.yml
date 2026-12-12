@@ -1,65 +1,83 @@
-name: P265 L02 Native Language AB Trial
+name: P265 L02 Native Language AB Recovery
 on:
   push:
     branches: [research/p265-l02-native-ab-20261212]
-    paths: [translation-system/native_ab_trial.py, translation-system/native_ab_modal.py, .github/workflows/p265_l02_native_ab.yml]
+    paths: [translation-system/native_ab_trial.py, .github/workflows/p265_l02_native_ab.yml]
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: p265-l02-native-ab-trial
   cancel-in-progress: false
 jobs:
-  modal-candidate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: python -m pip install -q modal==1.7.0 gdown cryptography
-      - name: Bounded Hy-MT3 candidate trial
-        env:
-          MODAL_API: ${{ secrets.MODAL_API }}
-          AB_SOURCE: ${{ secrets.P265L02_AB_SOURCE }}
-          AB_KEY: ${{ secrets.P265L02_AB_KEY }}
-        run: python -u translation-system/native_ab_modal.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: p265-l02-hymt3-encrypted
-          path: candidate/hy-mt3.enc
-          retention-days: 3
-  optimized-audio:
-    needs: modal-candidate
-    if: ${{ always() && !cancelled() }}
+  text:
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
-        lang: [en, es, th, id, km, vi]
+        lang: [th, vi, en, es, id, km]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
-        if: needs.modal-candidate.result == 'success'
         with:
-          name: p265-l02-hymt3-encrypted
-          path: candidate
+          name: p265-l02-native-ab-${{ matrix.lang }}-encrypted
+          path: previous
+          run-id: 48918916437
+          github-token: ${{ github.token }}
       - run: python -m pip install -q gdown cryptography edge-tts==7.2.8
-      - name: Full manuscript repair and independent semantic QA, then controlled TTS
+      - name: Resume only missing manuscript segments
         env:
           AB_SOURCE: ${{ secrets.P265L02_AB_SOURCE }}
           AB_KEY: ${{ secrets.P265L02_AB_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LANG_CODE: ${{ matrix.lang }}
-        run: python -u translation-system/native_ab_trial.py "$LANG_CODE"
+        run: python -u translation-system/native_ab_trial.py "$LANG_CODE" text
       - uses: actions/upload-artifact@v4
         if: always()
         with:
+          name: p265-l02-text-${{ matrix.lang }}-encrypted
+          path: ab-output/${{ matrix.lang }}.enc
+          if-no-files-found: error
+          retention-days: 7
+  audio:
+    needs: text
+    if: ${{ always() && !cancelled() }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        lang: [th, vi, en, es, id, km]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: p265-l02-text-${{ matrix.lang }}-encrypted
+          path: manuscript
+      - run: |
+          python -m pip install -q gdown cryptography edge-tts==7.2.8
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -1
+      - name: Generate audio only from independently accepted full manuscript
+        env:
+          AB_KEY: ${{ secrets.P265L02_AB_KEY }}
+          LANG_CODE: ${{ matrix.lang }}
+        run: python -u translation-system/native_ab_trial.py "$LANG_CODE" audio
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
           name: p265-l02-native-ab-${{ matrix.lang }}-encrypted
           path: ab-output/${{ matrix.lang }}.enc
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
