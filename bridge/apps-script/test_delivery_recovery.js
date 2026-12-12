@@ -30,7 +30,7 @@ const q=fs.readFileSync(__dirname+"/NativeQuality.gs","utf8");
 let hashes=0;
 const qctx={soulkeyNextSha_:x=>{hashes++;return crypto.createHash("sha256").update(x).digest("hex")}};
 vm.createContext(qctx);
-vm.runInContext(q.slice(q.indexOf("function skNQRisks_("),q.indexOf("function skNQCall_(")),qctx);
+vm.runInContext(q.slice(q.indexOf("function skNQFullReview_("),q.indexOf("function skNQCall_(")),qctx);
 const rows=Array.from({length:283},(_,id)=>({id,start:id,end:id+1,text:"Hola",source_hash:"x"}));
 const source={task:"P263-L02",segments:rows.map(x=>({...x,text:"Hello"}))};
 const audit=qctx.skNQRisks_(source,{segments:rows},"es",[]);

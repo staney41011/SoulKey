@@ -213,7 +213,7 @@
       pending_qa:"等待 AI 驗收",
       stale_qa:"原文或詞庫已更新，需重審",
       needs_review:"AI 自動修正／複驗",
-      approved_risk_based:"風險式 QA 通過",
+      approved_risk_based:"QA 通過",
       draft_revision_error:"初譯版本不一致"
     };
     const base=m[item.qa_state]||String(item.qa_state||"未開始");
@@ -271,14 +271,15 @@
       if(rows)rows.innerHTML="";
       return;
     }
+    const full=info.semantic_review_scope==="full_semantic_review";
     if(header)header.textContent=info.can_publish?
-      "已達風險式 QA＋音檔版本驗收條件":"新版 Sheets／Gemma 4／配音進行中";
+      (full?"已達全文 QA＋音檔版本驗收條件":"已達風險式 QA＋音檔版本驗收條件"):"新版 Sheets／Gemma 4／配音進行中";
     if(summary)summary.textContent= !info.english_final_ready?
       "等待英文人工定稿。中文及英文定稿仍由原本的網頁流程進行。":
       "初譯 "+info.translation_done+"/"+info.translation_required+
       " 語｜AI QA "+info.qa_done+"/"+info.qa_required+
       " 語｜正式音檔 "+info.audio_done+"/"+info.audio_required+
-      " 語。品質審核為「風險段落＋抽樣」，不是全文逐段語意驗收。";
+      (full?" 語。品質審核為全文逐段 AI 語意驗收；必要時明確記錄人工覆核。":" 語。品質審核為「風險段落＋抽樣」，不是全文逐段語意驗收。");
     if(blocker)blocker.textContent=info.can_publish?
       "所有已選語言的文字與正式 MP3 版本一致，正式發布由中央自動接續。":
       ((info.blockers||[]).length?

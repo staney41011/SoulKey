@@ -81,6 +81,8 @@ const qaCtx={
 };
 vm.createContext(qaCtx);
 loadNativeHelpers(qaCtx);
+vm.runInContext(section(quality,"skNQFullReview_","skNQRisks_"),qaCtx);
+vm.runInContext(section(quality,"skNQCallBatch_","skNQReportApproved_"),qaCtx);
 vm.runInContext(section(quality,"skNQRepairEligible_","soulkeyNextQATick"),qaCtx);
 const focused=qaCtx.soulkeyNextQAOneBatch_("P262-L01","es");
 assert.equal(focused.task,"P262-L01");

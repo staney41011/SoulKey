@@ -133,7 +133,7 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
     ok:true,task_id:id,mode:"sheets_gemma4_independent",
     selected_text_languages:selectedTexts,
     selected_audio_languages:selectedAudio,
-    semantic_review_scope:"risk_based_not_full_semantic_review",
+    semantic_review_scope:Number(registered.period)>=266?"full_semantic_review":"risk_based_not_full_semantic_review",
     english_final_ready:!!source,source_revision:source?soulkeyNextSha_(JSON.stringify(source.segments)):"",server_time:new Date().toISOString()};
   if(!source)return Object.assign(common,{
     state:"awaiting_english_final",can_publish:false,
@@ -230,6 +230,7 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
               grade:String(decision.grade||"pending")};
           });
         }
+        if(item.qa_state==="approved_risk_based"&&Number(source.period)>=266&&!skNQReportApproved_(source,report))item.qa_state="needs_review";
         if(item.qa_state==="approved_risk_based")qaDone++;
         else if(textSelected)blockers.push(lang+": 翻譯 QA 未通過");
       }else if(textSelected)blockers.push(lang+": 初譯尚未完成");
@@ -299,7 +300,7 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
         const current=skAudioPayload_(source,lang,terms);
         const semanticReady=current && (
           current.review==="approved_english_final" ||
-          current.review==="approved_risk_based_not_full");
+          current.review==="approved_risk_based_not_full"||current.review==="approved_full_semantic");
         const currentTier=sourceReceipt && sourceReceipt.status==="done" &&
           semanticReady?"formal":"unverified";
         if(playback && sourceReceipt && current &&
@@ -394,14 +395,16 @@ function soulkeyStudioManualCorrection_(req){
     });
     if(invalidLocked)throw new Error("locked_glossary_term_missing");
     const decisions=report.decisions||{};
+    const previous=decisions[String(segmentId)]||{};
+    if(Number(source.period)>=266&&!previous.review_model)throw new Error("full_qa_requires_ai_review_before_human_override");
     decisions[String(segmentId)]={
-      grade:"B_verified",human_verified:true,
+      grade:"B_verified",human_verified:true,review_model:previous.review_model||"",
       reason:"人工在 SoulKey Studio 逐段確認／修正",
       corrected_text:corrected,
       verified_at:new Date().toISOString()
     };
     report.decisions=decisions;
-    report.summary=skNQSummary_(report.audits,decisions);
+    report.summary=skNQSummary_(report.audits,decisions,Number(source.period)>=266);
     report.state=report.summary.state;
     report.updated_at=soulkeyNextNow_();
     report.last_error="";
@@ -662,10 +665,12 @@ function soulkeyStudioOverview_(taskId){
       const expected=epoch+"|"+(lang==="en"?"":termsEpoch);
       if(!r||r.task_id!==id||r.language!==lang||r.epoch!==expected||
          !r.sha||!r.file||!r.file.id||r.file.native_verified!==true||
-         r.file.audio_kind!=="formal_aligned")return null;
+         r.file.audio_kind!=="formal_aligned"||
+         (lang!=="en"&&Number(registered.period)>=266&&r.review!=="approved_full_semantic"))return null;
       const f=DriveApp.getFileById(r.file.id),meta=skPlaybackOwned_(f);
       if(!skPlaybackFileValid_(f)||!meta||meta.task!==id||meta.lang!==lang||
          meta.sha!==r.sha||meta.tier!=="formal"||!meta.source_mp3_id||
+         (lang!=="en"&&Number(registered.period)>=266&&meta.review!=="approved_full_semantic")||
          f.getName()!==r.file.name||Number(f.getSize())!==Number(r.file.size))return null;
       return {lang:lang,audio_selected:true,translation_ready:true,
         qa_state:lang==="en"?"english_final":"approved_risk_based",
@@ -713,6 +718,7 @@ function soulkeyStudioOverview_(taskId){
           const matched=report&&report.revision_key===current;
           item.qa_state=!report?"pending_qa":matched?String(report.state||"needs_review"):"stale_qa";
           if(matched){
+            if(item.qa_state==="approved_risk_based"&&Number(source.period)>=266&&!skNQReportApproved_(source,report))item.qa_state="needs_review";
             item.qa_error=String(report.last_error||"");
             item.qa_repair_exhausted=Object.values(report.decisions||{}).filter(function(x){
               return x.grade==="C"&&Number(x.repair_attempts||0)>=4;

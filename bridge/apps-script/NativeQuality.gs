@@ -38,6 +38,10 @@ function skNQDraft_(lesson,lang){
     throw new Error("draft_source_revision_mismatch");
   return {draft:draft,id:file.getId()};
 }
+// Preserve current and historical deliveries; new terms require full semantic QA.
+function skNQFullReview_(lesson){
+  return Number(lesson.period||((String(lesson.task).match(/^P(\d+)-/)||[])[1]))>=266;
+}
 function skNQRisks_(lesson,draft,lang,terms){
   const source={};
   lesson.segments.forEach(function(s){source[String(s.id)]=s;});
@@ -87,7 +91,7 @@ function skNQRisks_(lesson,draft,lang,terms){
   audits.filter(function(a){return a.risk_flags.length;})
     .forEach(function(a){selected[a.id]=true;});
   ranked.slice(0,3).forEach(function(a){selected[a.id]=true;});
-  audits.forEach(function(a){a.selected_for_ai=!!selected[a.id];});
+  audits.forEach(function(a){a.selected_for_ai=skNQFullReview_(lesson)||!!selected[a.id];});
   return audits;
 }
 function skNQCall_(lang,items,options){
@@ -107,6 +111,7 @@ function skNQCall_(lang,items,options){
     "repetition and do not grade B solely for stylistic preferences. "+
     "Reserve B for meaningful missing, altered or unclear facts. "+
     "If genuinely unsure about meaning, use C. "+
+    "Adjacent context is reference only; do not add neighboring facts to the current segment or return results for neighbors. "+
     "Output JSON with exactly one result per input id: "+
     "{items:[{id:integer,grade:'A'|'B'|'C',reason:string,corrected_text:string}]}. "+
     "Target language: "+lang+". Inputs: "+JSON.stringify(items);
@@ -158,8 +163,13 @@ function skNQCall_(lang,items,options){
   const data=JSON.parse(response.getContentText());
   const parts=((((data.candidates||[])[0]||{}).content||{}).parts)||[];
   const str=parts.map(function(p){return p.text||"";}).join("").trim();
-  const parsed=JSON.parse(str.replace(/^\x60{3}(?:json)?/i,"")
-    .replace(/\x60{3}$/,"").trim());
+  let parsed;
+  try{parsed=JSON.parse(str.replace(/^\x60{3}(?:json)?/i,"")
+    .replace(/\x60{3}$/,"").trim());}
+  catch(e){throw new Error("gemma_malformed_result");}
+  const candidate=(data.candidates||[])[0]||{};
+  if(candidate.finishReason&&candidate.finishReason!=="STOP")
+    throw new Error("gemma_malformed_result");
   if(!parsed||!Array.isArray(parsed.items)||
      parsed.items.length!==items.length)
     throw new Error("gemma_malformed_result");
@@ -178,7 +188,42 @@ function skNQCall_(lang,items,options){
     return Object.assign(x,{review_model:model});
   });
 }
-function skNQSummary_(audits,decisions){
+// Save the valid smaller batch before the next tick. Never fabricate missing IDs.
+function skNQCallBatch_(lang,items,options){
+  options=options||{};
+  const started=Date.now();
+  let group=items;
+  for(let attempt=0;attempt<4;attempt++){
+    try{return skNQCall_(lang,group,options);}
+    catch(e){
+      if(!/^(gemma_malformed_result|gemma_invalid_id_or_grade)$/.test(String(e.message||e)))throw e;
+      if(Date.now()-started>45000)throw e;
+      if(group.length>1){group=group.slice(0,Math.max(1,Math.floor(group.length/2)));continue;}
+      const fallback=options.preferred_model==="gemini-3.1-flash-lite"?SK_NEXT_QA_MODEL:"gemini-3.1-flash-lite";
+      if(options.exclude_model===fallback||attempt===3)throw e;
+      options=Object.assign({},options,{preferred_model:fallback});
+    }
+  }
+  throw new Error("gemma_malformed_result");
+}
+function skNQReportApproved_(lesson,report){
+  if(!report||report.state!=="approved_risk_based")return false;
+  if(!skNQFullReview_(lesson))return true;
+  const summary=report.summary||{},audits=report.audits||[],decisions=report.decisions||{};
+  const count=lesson.segments.length;
+  if(!count||summary.review_scope!=="all_segments_structural_plus_full_semantic_review"||
+     Number(summary.model_review_required)!==count||Number(summary.model_not_reviewed_count)!==0||
+     Number(summary.all_structural_checked)!==count||audits.length!==count)return false;
+  const map={};
+  audits.forEach(function(a){map[String(a.id)]=a;});
+  return lesson.segments.every(function(s){
+    const a=map[String(s.id)],d=decisions[String(s.id)]||{};
+    return a&&a.selected_for_ai&&Array.isArray(a.hard_errors)&&!a.hard_errors.length&&
+      !!d.review_model&&(d.grade==="A"||(d.grade==="B_verified"&&!!String(d.corrected_text||"").trim()&&
+        (d.human_verified===true||(d.candidate_model&&d.verified_model&&d.candidate_model!==d.verified_model))));
+  });
+}
+function skNQSummary_(audits,decisions,fullReview){
   const selected=audits.filter(function(a){return a.selected_for_ai;});
   const incomplete=selected.filter(function(a){
     return ["A","B_verified","B_editorial"].indexOf(
@@ -190,14 +235,15 @@ function skNQSummary_(audits,decisions){
   });
   const ok=!incomplete.length&&!hard.length;
   return {state:ok?"approved_risk_based":"needs_review",
-    review_scope:"all_segments_structural_plus_risk_based_gemma4_sample"+
-      (editorial.length?"_editorial_exception":""),
+    review_scope:fullReview?"all_segments_structural_plus_full_semantic_review":
+      "all_segments_structural_plus_risk_based_gemma4_sample"+(editorial.length?"_editorial_exception":""),
     all_structural_checked:audits.length,model_review_required:selected.length,
     model_reviewed_pass:selected.length-incomplete.length-editorial.length,
     editorial_reviewed_pass:editorial.length,
     model_not_reviewed_count:audits.length-selected.length,
     blocked_segment_ids:Array.from(new Set(hard.concat(incomplete)
       .map(function(a){return a.id;}))).sort(function(a,b){return a-b;}),
+    human_reviewed_pass:selected.filter(function(a){return !!(decisions[String(a.id)]||{}).human_verified;}).length,
     corrected_ids:Object.keys(decisions).filter(function(id){
       return ["B_verified","B_editorial"].indexOf(decisions[id].grade)>=0;
     }).map(Number)};
@@ -442,14 +488,14 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
           return x.selected_for_ai&&!x.hard_errors.length&&skNQRepairEligible_(decisions[String(x.id)],now);
         });
         if(!pending.length&&!repairs.length){
-          const summary=skNQSummary_(audits,decisions);
+          const summary=skNQSummary_(audits,decisions,skNQFullReview_(lesson));
           if(summary.state!=="approved_risk_based"){
             blockers.push({task:lesson.task,lang:lang,blocked_ids:summary.blocked_segment_ids||[]});
           }
           continue;
         }
-        const byEnglish={},byDraft={};
-        lesson.segments.forEach(function(x){byEnglish[String(x.id)]=x;});
+        const byEnglish={},byDraft={},position={};
+        lesson.segments.forEach(function(x,i){byEnglish[String(x.id)]=x;position[String(x.id)]=i;});
         draft.draft.segments.forEach(function(x){byDraft[String(x.id)]=x;});
         // Initial review and correction verification are separate model calls.
         // Group only candidates from the same producer to guarantee independence.
@@ -464,7 +510,11 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
         if(!batch.length)continue;
         const selected=batch.slice(0,mode==="initial"?6:3).map(function(x){
           const before=decisions[String(x.id)]||{};
-          return {id:x.id,source:byEnglish[String(x.id)].text,
+          const ix=position[String(x.id)],context=skNQFullReview_(lesson)?[ix-1,ix+1].filter(function(i){return i>=0&&i<lesson.segments.length;}).map(function(i){
+            const neighbor=lesson.segments[i],target=byDraft[String(neighbor.id)]||{};
+            return {side:i<ix?"previous":"next",source:String(neighbor.text||"").slice(0,400),target:String(target.text||"").slice(0,400)};
+          }):[];
+          return {id:x.id,source:byEnglish[String(x.id)].text,context:context,
             target:mode==="verify"?before.corrected_text:byDraft[String(x.id)].text,
             previous_feedback:mode==="repair"?String(before.reason||""):"",
             previous_candidate:mode==="repair"?String(before.last_candidate||before.corrected_text||""):"",
@@ -473,7 +523,7 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
         let reviewed;
         if(!focusTask&&!focusLang)props.setProperty(cursorKey,lanes[i].key);
         try{
-          reviewed=skNQCall_(lang,selected,mode==="verify"?{exclude_model:producer}:
+          reviewed=skNQCallBatch_(lang,selected,mode==="verify"?{exclude_model:producer}:
             mode==="repair"?{repair:true,preferred_model:"gemini-3.1-flash-lite"}:{});
         }catch(e){
           old.last_error=String(e&&e.message||e).slice(0,180);
@@ -487,10 +537,10 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
           decisions[key]=skNQRepairDecision_(decisions[key],inputs[key],answer,mode,Date.now());
         });
         old.review_models=Array.from(new Set(Object.values(decisions).map(function(x){return x.review_model;}).filter(Boolean)));
-        const summary=skNQSummary_(audits,decisions);
+        const summary=skNQSummary_(audits,decisions,skNQFullReview_(lesson));
         old.decisions=decisions;old.summary=summary;old.state=summary.state;
         old.audits=audits;old.review_scope=summary.review_scope;
-        old.version="native-google-sheets-auto-repair-v2";
+        old.version=skNQFullReview_(lesson)?"native-google-sheets-full-qa-v3":"native-google-sheets-auto-repair-v2";
         old.updated_at=soulkeyNextNow_();old.last_error="";
         writeTextFile_(lesson.folder,name,JSON.stringify(old,null,2),
           "application/json");
@@ -509,7 +559,7 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
 // persisted separately so quota errors never erase previous approvals.
 function soulkeyNextQATick(){
   soulkeyNextHeartbeat_("qa","started","scheduled","");
-  const start=Date.now(),maxBatches=1,maxElapsedMs=90000;
+  const start=Date.now(),maxBatches=3,maxElapsedMs=75000;
   const outcomes=[];
   for(let i=0;i<maxBatches && Date.now()-start<maxElapsedMs;i++){
     const outcome=soulkeyNextQAOneBatch_();

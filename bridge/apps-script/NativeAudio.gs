@@ -224,7 +224,8 @@ function skAudioPayload_(lesson,lang,terms){
       task:lesson.task,language:lang,draft:draft.draft.segments,
       english:lesson.segments,terms:terms}));
     if(report && report.revision_key===revision &&
-       report.state==="approved_risk_based"){
+       report.state==="approved_risk_based"&&
+       (Number(lesson.period)<266||skNQReportApproved_(lesson,report))){
       const decisions=report.decisions||{};
       rows.forEach(function(s){
         const decision=decisions[String(s.id)]||{};
@@ -232,7 +233,7 @@ function skAudioPayload_(lesson,lang,terms){
           String(decision.corrected_text||"").trim())
           s.text=String(decision.corrected_text).trim();
       });
-      review="approved_risk_based_not_full";
+      review=Number(lesson.period)>=266?"approved_full_semantic":"approved_risk_based_not_full";
     }
   }
   const maxEnd=rows.reduce(function(n,x){return Math.max(n,Number(x.end));},0);
@@ -280,7 +281,7 @@ function skAudioSaveSource_(lesson,lang,requested){
 }
 // Only expose a current, approved manuscript paired to the exact TTS input.
 function skAudioVerifiedSource_(lesson,lang,requested){
-  if(!requested || ["approved_english_final","approved_risk_based_not_full"]
+  if(!requested || ["approved_english_final","approved_risk_based_not_full","approved_full_semantic"]
       .indexOf(requested.review)<0)return "";
   try{
     const files=lesson.folder.getFilesByName("sheets.native_tts."+lang+".source.json");
@@ -297,7 +298,7 @@ function skAudioVerifiedSource_(lesson,lang,requested){
   }catch(e){return "";}
 }
 function skShareSaveManuscript_(lesson,lang,requested){
-  if(["approved_english_final","approved_risk_based_not_full"].indexOf(requested.review)<0)return;
+  if(["approved_english_final","approved_risk_based_not_full","approved_full_semantic"].indexOf(requested.review)<0)return;
   const base=lesson.task+"-"+lang+"-"+requested.sha.slice(0,16)+"-approved";
   const rows=requested.payload.segments;
   [[".txt",function(){return buildTxt_(rows);}],[".srt",function(){return buildSrt_(rows);}]].forEach(function(item){
@@ -328,7 +329,8 @@ function skShareReadEntry_(id,lang){
   try{
     const p=PropertiesService.getScriptProperties();
     const r=JSON.parse(p.getProperty(skShareKey_(id,lang))||"null");
-    return r&&r.task_id===id&&r.language===lang&&r.epoch===skShareEpoch_(id,lang)?r:null;
+    return r&&r.task_id===id&&r.language===lang&&r.epoch===skShareEpoch_(id,lang)&&
+      (lang==="en"||Number((String(id).match(/^P(\d+)-/)||[])[1])<266||r.review==="approved_full_semantic")?r:null;
   }catch(_){return null;}
 }
 function skShareRead_(id){
@@ -369,7 +371,7 @@ function skSharePublish_(lesson,lang,receipt,requested){
     skShareInvalidate_(id,lang);return false;
   }
   if(epoch!==skShareEpoch_(id,lang))return false;
-  const value={task_id:id,language:lang,epoch:epoch,sha:requested.sha,
+  const value={task_id:id,language:lang,epoch:epoch,sha:requested.sha,review:requested.review,
     file:{id:file.getId(),name:file.getName(),canonical_name:lang+".mp3",
       needs_timing_review:false,audio_kind:"formal_aligned",native_verified:true,
       url:file.getUrl(),size:Number(file.getSize()),group_key:"audio",group_label:"音檔"}};
@@ -560,7 +562,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
         // P262+: a DRAFT may be used for preview, but never issue a
         // production MP3 before this exact revision passes risk-based QA.
         if(Number(lesson.period)>=262 && lang!=="en" &&
-           requested.review!=="approved_risk_based_not_full"){
+           ["approved_risk_based_not_full","approved_full_semantic"].indexOf(requested.review)<0){
           Logger.log("[NEXT-AUDIO] "+lesson.task+"/"+lang+
             " awaiting current Gemma4 QA; not publishable");
           skShareInvalidate_(lesson.task,lang);
@@ -606,7 +608,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
                 proof.source_status===receipt.status &&
                 proof.review===requested.review &&
                 proof.tier===((receipt.status==="done" &&
-                  ["approved_english_final","approved_risk_based_not_full"]
+                  ["approved_english_final","approved_risk_based_not_full","approved_full_semantic"]
                     .indexOf(requested.review)>=0)?"formal":"unverified") &&
                 proof.source_mp3_id===receipt.mp3_drive_id;
               const verifiedAt=Date.parse(String(proof&&proof.last_verified_at||""));
