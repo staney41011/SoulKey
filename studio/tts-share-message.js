@@ -81,7 +81,9 @@
       const parsed=new URL(url);
       if (parsed.protocol!=="https:" ||
           !["drive.google.com","www.drive.google.com"].includes(parsed.hostname)) return "";
-      if (!(parsed.pathname.includes("/file/d/"+id) || parsed.searchParams.get("id")===id)) return "";
+      const path=parsed.pathname.split("/");
+      const view=path[1]==="file" && path[2]==="d" && path[3]===id;
+      if (!(view || (["/open","/uc"].includes(parsed.pathname) && parsed.searchParams.get("id")===id))) return "";
     } catch (_) { return ""; }
     return "https://drive.google.com/file/d/"+id+"/view";
   }
@@ -119,12 +121,17 @@
     const stages=task?.remoteStages || {};
     const audio=(Array.isArray(courseFilesPayload?.groups) ? courseFilesPayload.groups : [])
       .find(group => group && group.key==="audio");
-    const files=Array.isArray(audio?.files) ? audio.files : [];
+    const modern=Math.max(Number(task?.period||0),Number((/^P(\d+)-/i.exec(String(task?.id||""))||[])[1]||0))>=263;
+    const current=!modern || (courseFilesPayload?.ok===true && courseFilesPayload.central_index===true &&
+      courseFilesPayload.task_id===task.id);
+    const files=current && Array.isArray(audio?.files) ? audio.files : [];
     const fileMap={};
     const present=[];
     files.forEach(file=>{
       const code=canonicalMp3Code(file);
       if(!LOOKUP[code]) return;
+      if(modern && (file.native_verified!==true || file.audio_kind!=="formal_aligned" ||
+        file.needs_timing_review!==false || file.canonical_name!==code+".mp3")) return;
       const link=canonicalDriveUrl(file);
       if(link){
         const preview=Boolean(file.needs_timing_review);

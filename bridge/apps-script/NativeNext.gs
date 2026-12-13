@@ -65,9 +65,9 @@ function soulkeyNextHealthRead_(stage){
 // A central language plan is authoritative. Unconfigured lessons default to
 // six audio languages (English, Spanish, Indonesian, Khmer, Vietnamese, Thai)
 // and five translations. Explicit saved plans may select any 16 languages.
-function soulkeyNextSelectedCodes_(taskId,kind){
+function soulkeyNextSelectedCodes_(taskId,kind,planRows){
   const all=kind==="audio"?["en"].concat(SK_NEXT_PRIORITY_LANGS):SK_NEXT_PRIORITY_LANGS.slice();
-  const plan=readLanguagePlan_(taskId);
+  const plan=readLanguagePlan_(taskId,planRows);
   if(!plan.length){
     const defaults=["en","es","id","km","vi","th"];
     return all.filter(function(code){
@@ -152,6 +152,10 @@ function soulkeyNextSources_(){
           source_hash:soulkeyNextSha_(text)};
       });
       segments.sort(function(a,b){return a.id-b.id;});
+      if(Number(task.period)>=266){
+        const zh=readJsonFile_(folders.transcript,"zh-TW.final.json");
+        soulkeyNextAttachChinese_(en,zh,segments);
+      }
       sources.push({task:task.id,period:task.period,lesson:task.lesson,
         source_file_id:enId,folder:folders.translation,segments:segments});
     }catch(e){
@@ -159,6 +163,27 @@ function soulkeyNextSources_(){
     }
   });
   return sources;
+}
+// Include only time-aligned Chinese Final in the QA revision. Never use a
+// coincidentally equal segment ID from another cut, or send Chinese to TTS.
+function soulkeyNextAttachChinese_(en,zh,segments){
+  if(!zh||!Array.isArray(zh.segments)||!zh.segments.length)
+    throw new Error("chinese_final_missing");
+  const zhAt=Date.parse(zh.finalized_at||zh.central_finalized_at||"");
+  const enAt=Date.parse(en.finalized_at||en.central_finalized_at||"");
+  if(!Number.isFinite(zhAt)||!Number.isFinite(enAt)||enAt<zhAt)
+    throw new Error("english_final_needs_confirmation");
+  const rows=zh.segments.filter(function(x){
+    return Number.isFinite(Number(x.start))&&Number.isFinite(Number(x.end))&&
+      Number(x.end)>Number(x.start)&&String(x.text||"").trim();
+  }).sort(function(a,b){return Number(a.start)-Number(b.start);});
+  if(!rows.length)throw new Error("chinese_final_invalid");
+  segments.forEach(function(s){
+    s.chinese_reference=rows.filter(function(x){
+      return Number(x.start)<s.end&&Number(x.end)>s.start;
+    }).map(function(x){return String(x.text).trim();}).join("");
+    if(!s.chinese_reference)throw new Error("missing_chinese_alignment:"+s.id);
+  });
 }
 function soulkeyNextEnsureRows_(sources,focusLang){
   const spreadsheet=SpreadsheetApp.openById(SK_NEXT_SHEET_ID);
@@ -237,9 +262,7 @@ function soulkeyNextExport_(sources,allRows,focusLang){
   const files=[];
   let partialExports=0;
   sources.forEach(function(source){
-    const lessonRows=allRows.filter(function(r){
-      return String(r[0]||"")===source.task;
-    });
+    const lessonRows=soulkeyNextCurrentRows_(source,allRows);
     if(lessonRows.length!==source.segments.length)return;
     const byId={};
     lessonRows.forEach(function(row){byId[String(row[1])]=row;});
@@ -333,7 +356,7 @@ function soulkeyNextUpdateJobs_(sources,rows){
   const index={};
   existing.forEach(function(x,i){index[String(x[0])]=i+2;});
   sources.forEach(function(s){
-    const items=rows.filter(function(r){return String(r[0])===s.task;});
+    const items=soulkeyNextCurrentRows_(s,rows);
     // Only selected output languages are translation work. Counting all 15
     // physical columns kept six-language lessons permanently "in progress".
     const selected=soulkeyNextSelectedCodes_(s.task,"translation");
@@ -348,16 +371,33 @@ function soulkeyNextUpdateJobs_(sources,rows){
     });
     const expected=s.segments.length*langIndices.length;
     const finished=expected>0 && count===expected;
+    const delivered=(finished||!expected)&&Number(s.period)>=263&&
+      soulkeyNextDeliveryEntries_(s.task,PropertiesService.getScriptProperties().getProperties())!==null;
     const row=[s.task,soulkeyNextSha_(JSON.stringify(
       s.segments.map(function(x){return [x.id,x.start,x.end,x.text];}))),
       s.segments.length,count,expected,
-      finished?"待Gemma QA":count?"翻譯中":"待翻譯",
+      delivered?"已交付":finished?"待Gemma QA":count?"翻譯中":"待翻譯",
       soulkeyNextNow_(),"",s.source_file_id,
-      "full",finished?"待QA":"翻譯中",
+      "full",delivered?"已交付":finished?"待QA":"翻譯中",
       "P261+ Sheets-first automatic job; not a semantic QA approval"];
     const pos=index[s.task]||tab.getLastRow()+1;
+    const prior=existing[pos-2];
+    if(prior&&row.every(function(v,i){return i===6||String(prior[i])===String(v);}))return;
     tab.getRange(pos,1,1,12).setValues([row]);
   });
+}
+// Removed segments remain in history. Ambiguous duplicate IDs cannot satisfy
+// completeness by compensating for a missing current segment.
+function soulkeyNextCurrentRows_(source,rows){
+  const allowed=new Map(source.segments.map(function(s){return [String(s.id),s];}));
+  const current=new Map();
+  rows.forEach(function(row){
+    if(String(row[0]||"")!==source.task)return;
+    const key=String(row[1]),seg=allowed.get(key);
+    if(!seg||String(row[5]||"")!==String(seg.source_hash||""))return;
+    current.set(key,current.has(key)?null:row);
+  });
+  return Array.from(current.values()).filter(Boolean);
 }
 function soulkeyNextTick(focusTask,focusLang,expectedRevision){
   const tickStarted=Date.now();
@@ -522,6 +562,91 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
 // fighting for the same script lock at the same instant.
 // Persist the next phase BEFORE running a potentially time-limited stage.
 // A killed execution cannot trap the next invocation in the same phase.
+// P265 postmortem: bounded, work-conserving continuation. Keep the five-minute
+// watchdog; never create a second recurring scheduler or bypass stage locks.
+function soulkeyNextDeliveryEntries_(id,snapshot,planRows){
+  const audio=soulkeyNextSelectedCodes_(id,"audio",planRows);
+  const texts=soulkeyNextSelectedCodes_(id,"translation",planRows);
+  if(!audio.length||texts.some(function(l){return audio.indexOf(l)<0;}))return null;
+  const entries=audio.map(function(l){return skShareReadEntry_(id,l,snapshot);});
+  return entries.every(Boolean)?entries:null;
+}
+// On a completed period, check every index and rotate one real file per tick.
+// Continue the full stage rotation at least hourly, and resume immediately for
+// missing/expired entries. Manual requests have priority over this fast path.
+function soulkeyNextIdleCheck_(props){
+  const tasks=readTasks_(),period=soulkeyNextActivePeriod_(tasks);
+  if(period<263)return null;
+  const active=tasks.filter(function(t){return Number(t.period)===period;});
+  if(!active.length||active.some(function(t){return t.en!=="完成"||!/^P\d+-L\d+$/.test(t.id);}))return null;
+  const plans=getSheetByName_(LANGUAGE_PLAN_SHEET_NAME).getDataRange().getDisplayValues();
+  const snapshot=props.getProperties();
+  let all=[];
+  for(let i=0;i<active.length;i++){
+    const entries=soulkeyNextDeliveryEntries_(active[i].id,snapshot,plans);
+    if(!entries)return null;
+    all=all.concat(entries);
+  }
+  const cursor="SOULKEY_NEXT_DELIVERY_CURSOR";
+  const index=(Number(snapshot[cursor])||0)%all.length;
+  const item=all[index],lang=item.language,id=item.task_id,key=skShareKey_(id,lang);
+  props.setProperty(cursor,String((index+1)%all.length));
+  try{
+    const file=DriveApp.getFileById(item.file.id);
+    const m=skPlaybackOwned_(file);
+    if(!skPlaybackFileValid_(file)||!m||m.task!==id||m.lang!==lang||m.sha!==item.sha||
+       m.review!==item.review||m.tier!=="formal"||!m.source_mp3_id||
+       file.getName()!==item.file.name||Number(file.getSize())!==Number(item.file.size)){
+      // Invalidate only the unchanged, positively disproved snapshot.
+      const lock=LockService.getScriptLock();
+      if(lock.tryLock(1000)){
+        try{if(props.getProperty(key)===snapshot[key])props.deleteProperty(key);}
+        finally{lock.releaseLock();}
+      }
+      return null;
+    }
+  }catch(e){return null;}
+  return {period:period,total:all.length,checked:id+"/"+lang};
+}
+function soulkeyNextWorkCount_(r){
+  return ["translated","reviewed","queued","imported","repaired"].reduce(function(n,k){return n+Math.max(0,Number(r&&r[k])||0);},0);
+}
+function soulkeyNextExplicitIdle_(r){
+  return !!r&&r.ok===true&&["translated","reviewed","queued","imported","repaired"].some(function(k){return typeof r[k]==="number";})&&soulkeyNextWorkCount_(r)===0;
+}
+function soulkeyNextWake_(reason){
+  if(typeof ScriptApp==="undefined")return false;
+  const props=PropertiesService.getScriptProperties();
+  if(props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return false;
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return false;
+  try{
+    const existing=ScriptApp.getProjectTriggers().filter(function(t){return t.getHandlerFunction()==="soulkeyNextContinuation";});
+    const created=Number(props.getProperty("SOULKEY_NEXT_WAKE_AT")||0);
+    if(existing.length&&created&&Date.now()-created<600000)return true;
+    existing.forEach(function(t){ScriptApp.deleteTrigger(t);});
+    const today=soulkeyNextNow_().slice(0,10);
+    let budget={};try{budget=JSON.parse(props.getProperty("SOULKEY_NEXT_WAKE_BUDGET")||"{}");}catch(_){}
+    if(budget.day!==today)budget={day:today,count:0};
+    // Extra triggers are bounded; the existing five-minute watchdog stays active.
+    if(Number(budget.count||0)>=60)return false;
+    let runtime={};try{runtime=JSON.parse(props.getProperty("SOULKEY_NEXT_COORDINATOR_RUNTIME")||"{}");}catch(_){}
+    // Conservative guard for extra wakeups; the baseline scheduler is unaffected.
+    if(runtime.day===today&&Number(runtime.observed_ms||0)+Number(runtime.estimated_timeout_ms||0)>=60*60*1000)return false;
+    ScriptApp.newTrigger("soulkeyNextContinuation").timeBased().after(60000).create();
+    budget.count=Number(budget.count||0)+1;
+    props.setProperty("SOULKEY_NEXT_WAKE_AT",String(Date.now()));
+    props.setProperty("SOULKEY_NEXT_WAKE_REASON",String(reason||"").slice(0,60));
+    props.setProperty("SOULKEY_NEXT_WAKE_BUDGET",JSON.stringify(budget));
+    return true;
+  }catch(e){Logger.log("[NEXT-WAKE] "+String(e&&e.message||e).slice(0,120));return false;}finally{lock.releaseLock();}
+}
+function soulkeyNextContinuation(e){
+  const uid=String(e&&e.triggerUid||"");
+  if(!uid)return {ok:false,reason:"trigger_event_required"};
+  ScriptApp.getProjectTriggers().filter(function(t){return t.getHandlerFunction()==="soulkeyNextContinuation"&&t.getUniqueId()===uid;}).forEach(function(t){ScriptApp.deleteTrigger(t);});
+  return soulkeyNextCoordinator();
+}
 function soulkeyNextCoordinator(){
   const props=PropertiesService.getScriptProperties();
   if(props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return {ok:false,reason:"disabled"};
@@ -532,7 +657,7 @@ function soulkeyNextCoordinator(){
   const checkpointKey="SOULKEY_NEXT_COORDINATOR_CHECKPOINT";
   const runtimeKey="SOULKEY_NEXT_COORDINATOR_RUNTIME";
   const stages=["translation","qa","audio"];
-  let phase,lease,started,checkpoint;
+  let phase,lease,started,checkpoint,wakeAfter=false;
   function read(key){
     try{return JSON.parse(props.getProperty(key)||"{}")||{};}catch(_){return {};}
   }
@@ -579,7 +704,42 @@ function soulkeyNextCoordinator(){
     if(result)props.setProperty("SOULKEY_RECOVERY_LAST_TURN","manual");
     else{
       props.setProperty("SOULKEY_RECOVERY_LAST_TURN","normal");
-      result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
+      const auditKey="SOULKEY_NEXT_LAST_DELIVERY_AUDIT";
+      let verified=null;
+      try{verified=soulkeyNextIdleCheck_(props);}catch(e){
+        // A missing/unstable snapshot always falls back to normal processing.
+        verified=null;
+      }
+      const lastAudit=read(auditKey),age=Date.now()-Number(lastAudit.at||0);
+      if(verified&&lastAudit.period===verified.period&&age>=0&&age<60*60*1000){
+        props.setProperty(phaseKey,stages[phase]);
+        checkpoint.phase="delivery";
+        checkpoint.checked=verified.checked;
+        checkpoint.entries=verified.total;
+        checkpoint.reason="delivery_index_current";
+        checkpoint.state="returned";
+        return {ok:true,reason:checkpoint.reason,entries:verified.total};
+      }
+      if(!verified&&lastAudit.at)props.deleteProperty(auditKey);
+      // Skip truly idle phases only when there is ample remaining runtime.
+      // Each actual processing stage retains its own execution and quota limits.
+      for(let scan=0;scan<3;scan++){
+        result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
+        if(!soulkeyNextExplicitIdle_(result)||Number(result.pending_audio||0)>0||Date.now()-started>20000||scan===2)break;
+        phase=(phase+1)%stages.length;
+        checkpoint.phase=stages[phase];
+        props.setProperty(phaseKey,stages[(phase+1)%stages.length]);
+        props.setProperty(checkpointKey,JSON.stringify(checkpoint));
+      }
+      const productive=soulkeyNextWorkCount_(result)>0;
+      if(verified&&result&&result.ok===true&&!productive&&!result.pending_audio)
+        props.setProperty(auditKey,JSON.stringify({period:verified.period,at:Date.now()}));
+      let idlePolls=Number(props.getProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS")||0);
+      if(productive){idlePolls=0;wakeAfter=true;}
+      else if(result&&result.ok===true&&Number(result.pending_audio||0)>0&&idlePolls<3){idlePolls++;wakeAfter=true;}
+      props.setProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS",String(idlePolls));
+      // Prioritize draining already published audio, without repeated dispatch.
+      if(result&&Number(result.imported||0)>0&&Number(result.pending_audio||0)>0)props.setProperty(phaseKey,"audio");
     }
     checkpoint.state=result&&result.ok===false?"deferred":"returned";
     checkpoint.reason=String(result&&(result.reason||result.error||(result.last&&result.last.reason))||"").slice(0,160);
@@ -596,6 +756,7 @@ function soulkeyNextCoordinator(){
       account(checkpoint.elapsed_ms,checkpoint.day);
       props.setProperty(checkpointKey,JSON.stringify(checkpoint));
       props.deleteProperty(leaseKey);
+      if(wakeAfter)soulkeyNextWake_("productive");
     }
   }
 }
@@ -617,14 +778,14 @@ function soulkeyNextStop(){
   PropertiesService.getScriptProperties()
     .setProperty("SOULKEY_NEXT_ENABLED","no");
   ScriptApp.getProjectTriggers().filter(function(x){
-    return ["soulkeyNextTick","soulkeyNextQATick","soulkeyNextAudioTick","soulkeyNextCoordinator"]
+    return ["soulkeyNextTick","soulkeyNextQATick","soulkeyNextAudioTick","soulkeyNextCoordinator","soulkeyNextContinuation"]
       .indexOf(x.getHandlerFunction())>=0;
   }).forEach(function(x){ScriptApp.deleteTrigger(x);});
   return {ok:true,enabled:false};
 }
-function soulkeyNextStatus(){
+function soulkeyNextStatus(sources){
   const p=PropertiesService.getScriptProperties();
-  const src=soulkeyNextSources_();
+  const src=sources||soulkeyNextSources_("",true);
   const rows=SpreadsheetApp.openById(SK_NEXT_SHEET_ID)
     .getSheetByName(SK_NEXT_JOBS_TAB).getDataRange().getDisplayValues();
   return {enabled:p.getProperty("SOULKEY_NEXT_ENABLED")==="yes",
@@ -632,6 +793,9 @@ function soulkeyNextStatus(){
       return x.getHandlerFunction()==="soulkeyNextCoordinator";
     }).length,
     coordinator_phase:p.getProperty("SOULKEY_NEXT_COORDINATOR_PHASE")||"translation",
+    continuation_pending:ScriptApp.getProjectTriggers().some(function(x){return x.getHandlerFunction()==="soulkeyNextContinuation";}),
+    continuation_reason:p.getProperty("SOULKEY_NEXT_WAKE_REASON")||"",
+    continuation_budget:(function(){try{return JSON.parse(p.getProperty("SOULKEY_NEXT_WAKE_BUDGET")||"null");}catch(_){return null;}})(),
     coordinator_checkpoint:(function(){try{return JSON.parse(p.getProperty("SOULKEY_NEXT_COORDINATOR_CHECKPOINT")||"null");}catch(_){return null;}})(),
     coordinator_runtime:(function(){try{return JSON.parse(p.getProperty("SOULKEY_NEXT_COORDINATOR_RUNTIME")||"null");}catch(_){return null;}})(),
     translation_request_usage:{day:p.getProperty("SOULKEY_NEXT_SHEETS_DAY")||"",used:Number(p.getProperty("SOULKEY_NEXT_SHEETS_USED")||0),limit:SK_NEXT_DAILY_LIMIT},

@@ -119,6 +119,17 @@ assert.equal(build(native262,payload([nativeEnglish])).readyCount,1,
 assert.equal(build({...native262,remoteStages:{}},payload([])).eligible,true,
   "current-period panel should stay visible while files are pending");
 
+const modern={...native262,period:265,id:"P265-L01"};
+const proof=code=>make(code,"valid_"+code,{native_verified:true,audio_kind:"formal_aligned",needs_timing_review:false});
+const central={...payload(codes.map(proof)),central_index:true,task_id:modern.id};
+assert.equal(build(modern,central).allReady,true);
+assert.equal(build(modern,{...central,task_id:"P265-L02"}).readyCount,0);
+assert.equal(build(modern,{...central,central_index:false}).readyCount,0);
+assert.equal(build(modern,{...central,ok:false}).readyCount,0);
+for(const patch of [{native_verified:false},{audio_kind:"standalone_preview"},{needs_timing_review:true},
+ {url:proof("en").url.replace("/view","WRONG/view")}]){
+  assert.equal(build(modern,{...central,...payload([{...proof("en"),...patch}])}).readyCount,0);
+}
 const app=fs.readFileSync(path.join(__dirname,"..","app-20260923-48.js"),"utf8");
 assert.ok(app.includes("function requestTtsShareLinks(taskId,force=false)"));
 assert.ok(app.includes('action:"tts_share_links"'));

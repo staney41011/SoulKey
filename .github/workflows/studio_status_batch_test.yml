@@ -17,7 +17,7 @@ on:
       - studio/tests/test_p261_native_integration.cjs
       - studio/tests/test_fast_overview.cjs
       - studio/tests/test_recovery_receipt.cjs
-      - bridge/apps-script/test_fast_overview.js
+      - bridge/apps-script/test_*.js
       - bridge/apps-script/test_autonomous_qa.js
       - bridge/apps-script/test_recovery_receipt.js
       - studio/tests/test_english_finalize_precheck.cjs
@@ -62,7 +62,7 @@ on:
       - studio/tests/test_p261_native_integration.cjs
       - studio/tests/test_fast_overview.cjs
       - studio/tests/test_recovery_receipt.cjs
-      - bridge/apps-script/test_fast_overview.js
+      - bridge/apps-script/test_*.js
       - bridge/apps-script/test_autonomous_qa.js
       - bridge/apps-script/test_recovery_receipt.js
       - studio/tests/test_english_finalize_precheck.cjs
@@ -118,6 +118,11 @@ jobs:
           node studio/tests/test_fast_overview.cjs
           node studio/tests/test_recovery_receipt.cjs
           node bridge/apps-script/test_fast_overview.js
+          node bridge/apps-script/test_delivery_orchestration_v2.js
+          node bridge/apps-script/test_delivery_regressions.js
+          node bridge/apps-script/test_native_coordinator.js
+          node bridge/apps-script/test_share_central_index.js
+          node bridge/apps-script/test_full_semantic_qa.js
           node bridge/apps-script/test_autonomous_qa.js
           node bridge/apps-script/test_recovery_receipt.js
           node studio/tests/test_english_finalize_precheck.cjs
@@ -146,9 +151,9 @@ jobs:
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261211-cc-source-editor" in html
+          assert "app-20260923-48.js?v=20261213-verified-delivery" in html
           assert "native-pipeline.js?v=20261212-full-qa" in html
-          assert "tts-share-message.js?v=20261120-native-current-share" in html
+          assert "tts-share-message.js?v=20261213-verified-share" in html
           assert "id=\"tts-share-copy\"" in html
           assert (html.index("tts-share-message.js?v=") <
                   html.index("language-delivery.js?v=") <

@@ -138,7 +138,7 @@ playbackCtx.DriveApp.getFileById=()=>({
 vm.createContext(playbackCtx);
 loadNativeHelpers(playbackCtx);
 vm.runInContext(section(audio,"skShareModern_","skAudioReceipt_"),playbackCtx);
-vm.runInContext(audio.slice(audio.indexOf("function soulkeyNextAudioTick(")),playbackCtx);
+vm.runInContext(audio.slice(audio.indexOf("function skAudioCallbackKey_(")),playbackCtx);
 const summary=playbackCtx.soulkeyNextAudioTick();
 assert.equal(summary.ok,true);
 assert.equal(copied.includes(ids[12]),true,"missing classroom copy must not be starved");
@@ -147,6 +147,12 @@ copied.length=0;
 const focusedAudio=playbackCtx.soulkeyNextAudioTick(ids[12],"en");
 assert.equal(focusedAudio.ok,true);
 assert.deepEqual(copied,[ids[12]],"focused repair must not traverse unrelated courses");
+// A callback for stale content must neither publish nor dispatch any work.
+assert.equal(playbackCtx.soulkeyNextAudioTick(ids[12],"en",null,"old-tag").reason,"source_revision_changed");
+playbackCtx.skAudioReceipt_=()=>null;
+playbackCtx.skAudioRelease_=()=>null;
+playbackCtx.skAudioGithub_=()=>{throw Error("completion must never dispatch");};
+assert.equal(playbackCtx.soulkeyNextAudioTick(ids[12],"en",null,"tag").reason,"release_not_ready");
 const bridge=fs.readFileSync(__dirname+"/Code.gs","utf8");
 assert(bridge.includes("native_audio_task"));
 assert(bridge.includes("soulkeyNextAudioTick(nativeAudioTask,nativeAudioLang)"));
