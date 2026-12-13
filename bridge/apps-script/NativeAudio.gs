@@ -380,6 +380,35 @@ function skSharePublish_(lesson,lang,receipt,requested){
   if(p.getProperty(key)!==json)p.setProperty(key,json);
   return true;
 }
+// Repair a missing derived index from current approved source + existing MP3
+// and playback receipt. Never synthesize, copy, or invalidate a valid lane.
+function skShareRepairLesson_(id){
+  const registered=readTasks_().find(function(t){return t.id===id;});
+  if(!registered||!skShareModern_(id)||String(registered.en||"")!=="完成")return {ok:false,reason:"registered_english_final_required",rows:[]};
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return {ok:false,reason:"busy",rows:[]};
+  try{
+    const source=soulkeyNextSources_(id).find(function(x){return x.task===id;});
+    if(!source)return {ok:false,reason:"english_final_missing",rows:[]};
+    const terms=skNQTerms_(),rows=[];
+    soulkeyNextSelectedCodes_(id,"audio").forEach(function(lang){
+      const out={lang:lang,indexed:!!skShareReadEntry_(id,lang)};
+      try{
+        if(!out.indexed){
+          const epoch=skShareEpoch_(id,lang),requested=skAudioPayload_(source,lang,terms);
+          const receipt=skAudioReceipt_(source,lang);
+          if(requested&&receipt&&receipt.status==="done"&&receipt.source_sha256===requested.sha&&receipt.release_tag===requested.tag){
+            requested.share_epoch=epoch;
+            out.repaired=skSharePublish_(source,lang,receipt,requested);
+          }
+        }
+        out.indexed_after=!!skShareReadEntry_(id,lang);
+      }catch(e){out.error=String(e&&e.message||e).slice(0,150);}
+      rows.push(out);
+    });
+    return {ok:true,rows:rows};
+  }finally{lock.releaseLock();}
+}
 function skAudioReceipt_(lesson,lang){
   return readJsonFile_(lesson.folder,"sheets.native_tts."+lang+".json");
 }
@@ -484,7 +513,43 @@ function skAudioHasActiveRun_(lesson,lang,requested,runs){
   });
 }
 
-function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
+// Per-dispatch, scoped, short-lived completion capability. It authorizes only
+// importing an existing exact revision, never synthesis or general control.
+function skAudioCallbackKey_(nonce){return "SOULKEY_AUDIO_CALLBACK_"+nonce;}
+function skAudioNewCallback_(task,lang,tag){
+  const nonce=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,"").toLowerCase();
+  if(!/^[a-f0-9]{64}$/.test(nonce))throw Error("callback_nonce_generation_failed");
+  PropertiesService.getScriptProperties().setProperty(skAudioCallbackKey_(nonce),JSON.stringify({task:task,lang:lang,tag:tag,expires:Date.now()+6*60*60*1000}));
+  return nonce;
+}
+function skAudioCallbackCleanup_(props){
+  const now=Date.now(),last=Number(props.getProperty("SOULKEY_AUDIO_CALLBACK_CLEANUP_AT")||0);
+  if(now-last<6*60*60*1000)return;
+  const all=props.getProperties();
+  Object.keys(all).filter(function(k){return /^SOULKEY_AUDIO_CALLBACK_[a-f0-9]{64}$/.test(k);}).forEach(function(k){
+    try{if(Number(JSON.parse(all[k]).expires)<=now)props.deleteProperty(k);}catch(_){props.deleteProperty(k);}
+  });
+  props.setProperty("SOULKEY_AUDIO_CALLBACK_CLEANUP_AT",String(now));
+}
+function skAudioCompletion_(task,lang,tag,nonce){
+  task=String(task||"");lang=String(lang||"");tag=String(tag||"");nonce=String(nonce||"");
+  const denied={ok:false,reason:"invalid_or_expired_callback"};
+  if(!/^P\d+-L\d+(?:-R\d+)?$/.test(task)||SK_AUDIO_LANGUAGES.indexOf(lang)<0||!/^[a-f0-9]{64}$/.test(nonce)||tag.length>100)return denied;
+  const props=PropertiesService.getScriptProperties(),key=skAudioCallbackKey_(nonce);
+  let grant;try{grant=JSON.parse(props.getProperty(key)||"null");}catch(_){return denied;}
+  if(!grant||grant.task!==task||grant.lang!==lang||grant.tag!==tag||!Number.isFinite(Number(grant.expires))||Number(grant.expires)<=Date.now())return denied;
+  if(grant.result)return grant.result;
+  // A second callback or watchdog may be running: the existing script lock
+  // makes import idempotent, and an obsolete source is always rejected.
+  let r;try{r=soulkeyNextAudioTick(task,lang,null,tag);}catch(_){return {ok:false,reason:"import_deferred"};}
+  const result={ok:!!r.ok,status:String(r.status||""),imported:Number(r.imported||0),classroom_playback:String(r.classroom_playback||""),share_ready:!!r.share_ready,reason:String(r.reason||"").slice(0,150)};
+  const done=result.ok&&(result.status==="needs_review"||(result.status==="done"&&result.classroom_playback==="copied"&&(!skShareModern_(task)||result.share_ready)));
+  if(done){grant.result=result;grant.expires=Math.min(Number(grant.expires),Date.now()+60*60*1000);props.setProperty(key,JSON.stringify(grant));}
+  else if(result.reason==="source_revision_changed")props.deleteProperty(key);
+  if(result.reason!=="source_revision_changed")soulkeyNextWake_("audio_completion");
+  return result;
+}
+function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedTag){
   const invocationMode=typeof focusTask==="string"?"manual":"scheduled";
   focusTask=soulkeyNextNormalizeTask_(focusTask);
   focusLanguage=(typeof focusLanguage==="string" &&
@@ -520,11 +585,12 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
     const terms=skNQTerms_();
     const byTask={};
     readTasks_().forEach(function(row){byTask[row.id]=row;});
-    let dispatched=0,playbackAttempts=0,periodicPlaybackChecks=0;
+    let dispatched=0,playbackAttempts=0,periodicPlaybackChecks=0,repaired=0,pendingAudio=0;
     let privateRuns=null;
     const started=Date.now();
     const props=PropertiesService.getScriptProperties();
     const cursorKey="SOULKEY_NEXT_AUDIO_LAST_LANE";
+    try{skAudioCallbackCleanup_(props);}catch(_){Logger.log("[NEXT-AUDIO] callback cleanup deferred");}
     let lanes=[];
     sources.forEach(function(lesson){
       const selected=soulkeyNextSelectedCodes_(lesson.task,"audio");
@@ -540,7 +606,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
     }
     for(let i=0;i<lanes.length;i++){
         if(i>0 && Date.now()-started>90000)
-          return {ok:true,queued:dispatched,imported:0,reason:"audio_budget_yield"};
+          return {ok:true,queued:dispatched,imported:0,repaired:repaired,pending_audio:pendingAudio,reason:"audio_budget_yield"};
         const lesson=lanes[i].lesson,lang=lanes[i].lang;
         if(!focusTask&&!focusLanguage)props.setProperty(cursorKey,lanes[i].key);
         let requested;
@@ -551,9 +617,11 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
         }catch(e){
           Logger.log("[NEXT-AUDIO] "+lesson.task+"/"+lang+" "+
             String(e&&e.message||e).slice(0,150));
+          if(expectedTag)return {ok:false,reason:"source_verification_failed"};
           skShareInvalidate_(lesson.task,lang);
           continue;
         }
+        if(expectedTag&&(!requested||requested.tag!==expectedTag))return {ok:false,reason:"source_revision_changed"};
         if(!requested){
           skShareInvalidate_(lesson.task,lang);
           if(focusTask&&focusLanguage)return {ok:false,task:lesson.task,lang:lang,reason:"current_source_not_ready"};
@@ -600,6 +668,10 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
             // Missing classroom copies take precedence over daily rechecks
             // of copies that were already verified. Repair at most eight
             // missing copies plus one periodic recheck per audio tick.
+            // Rebuild the derived index directly if current proofs already exist.
+            if(receipt.status==="done"&&skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang)){
+              try{if(skSharePublish_(lesson,lang,receipt,requested)){repaired++;if(focusTask&&focusLanguage)return {ok:true,task:lesson.task,lang:lang,status:"done",imported:0,queued:0,repaired:1,classroom_playback:"copied",share_ready:true};continue;}}catch(e){Logger.log("[SHARE-REPAIR] "+String(e&&e.message||e).slice(0,100));}
+            }
             if(playbackAttempts<9){
               const proof=skPlaybackReceipt_(lesson,lang);
               const same=proof && proof.status==="copied" &&
@@ -626,10 +698,10 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
                 try{
                   const copy=skPlaybackEnsure_(lesson,lang,receipt,requested,
                     byTask[lesson.task]);
-                  if(copy.ok&&skShareModern_(lesson.task))skSharePublish_(lesson,lang,receipt,requested);
+                  if(copy.ok&&skShareModern_(lesson.task)&&skSharePublish_(lesson,lang,receipt,requested)&&missingIndex)repaired++;
                   if(focusTask&&focusLanguage)return {ok:!!copy.ok,task:lesson.task,lang:lang,
                     status:receipt.status,imported:0,queued:0,
-                    classroom_playback:copy.ok?"copied":"pending",reason:copy.reason||""};
+                    classroom_playback:copy.ok?"copied":"pending",share_ready:!!(copy.ok&&skShareReadEntry_(lesson.task,lang)),reason:copy.reason||""};
                 }catch(error){
                   Logger.log("[PLAYBACK] retry next tick "+
                     lesson.task+"/"+lang+" "+
@@ -661,10 +733,13 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
                 lesson.task+"/"+lang+" "+
                 String(error&&error.message||error).slice(0,160));
             }
-            return {ok:true,imported:1,queued:dispatched,
+            return {ok:true,imported:1,queued:dispatched,repaired:repaired,pending_audio:pendingAudio,
               task:lesson.task,lang:lang,status:imported.status,
-              classroom_playback:playback};
+              classroom_playback:playback,share_ready:!!skShareReadEntry_(lesson.task,lang)};
           }
+           // A completion callback may only import the existing exact release.
+           // In particular, never use it to dispatch or re-dispatch TTS.
+           if(expectedTag)return {ok:false,reason:"release_not_ready"};
            // Do not wait two hours after an already-failed private TTS run.
            // Read at most one private workflow run list per audio tick.
            // A still-running or queued run is never duplicated.
@@ -694,7 +769,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
                  }
                }
                if(!skAudioLatestRunFailed_(lesson,lang,requested,receipt,
-                    privateRuns))continue;
+                    privateRuns)){pendingAudio++;continue;}
                Logger.log("[NEXT-AUDIO] private TTS failed; safe immediate retry "+
                  lesson.task+"/"+lang+" attempt="+(attempts+1));
              }
@@ -714,16 +789,20 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
             }
           }
           if(skAudioHasActiveRun_(lesson,lang,requested,privateRuns)){
+            pendingAudio++;
             if(focusTask&&focusLanguage)return {ok:true,queued:0,imported:0,
               task:lesson.task,lang:lang,reason:"existing_run_active"};
             continue;
           }
           // Drive checkpoint is written ONLY on successful dispatch.
+          let callbackNonce="";
+          try{callbackNonce=skAudioNewCallback_(lesson.task,lang,requested.tag);}catch(_){Logger.log("[NEXT-AUDIO] completion notification unavailable; watchdog retained");}
           const response=skAudioGithub_("/actions/workflows/"+
             SK_AUDIO_WORKFLOW+"/dispatches","post",{
               ref:"main",inputs:{
                 request_label:lesson.task+"-"+lang+"-"+requested.sha.slice(0,8),
-                payload_b64:requested.encoded
+                payload_b64:requested.encoded,
+                callback_nonce:callbackNonce
               }
             });
           if(response.getResponseCode()!==204)
@@ -738,7 +817,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
           });
           dispatched++;
           if(dispatched>=2)return {ok:true,queued:dispatched,
-            imported:0,task:lesson.task,lang:lang};
+            imported:0,repaired:repaired,pending_audio:pendingAudio,task:lesson.task,lang:lang};
         }catch(e){
           Logger.log("[NEXT-AUDIO] dispatch/import "+
             lesson.task+"/"+lang+" "+
@@ -749,7 +828,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision){
           continue;
         }
     }
-    return {ok:true,queued:dispatched,imported:0,
+    return {ok:true,queued:dispatched,imported:0,repaired:repaired,pending_audio:pendingAudio,
       reason:"ready_or_jobs_in_progress"};
   }catch(error){
     runError=error;

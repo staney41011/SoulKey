@@ -13,7 +13,7 @@ const ctx=vm.createContext({Date,Number,String,JSON,
   soulkeyNextQATick:()=>{calls.push("qa");return {ok:true};},
   soulkeyNextAudioTick:()=>{calls.push("audio");return {ok:true};},
 });
-vm.runInContext(s.slice(s.indexOf("function soulkeyNextCoordinator(){"),s.indexOf("function soulkeyNextInstall(){")),ctx);
+vm.runInContext(s.slice(s.indexOf("function soulkeyNextWorkCount_(r){"),s.indexOf("function soulkeyNextInstall(){")),ctx);
 busy=true;ctx.soulkeyNextCoordinator();busy=false;
 ctx.soulkeyNextCoordinator();ctx.soulkeyNextCoordinator();ctx.soulkeyNextCoordinator();
 assert.deepEqual(calls,["translation","qa","audio","translation"]);

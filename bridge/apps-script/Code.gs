@@ -98,6 +98,10 @@ function doPost(e) {
   try {
     const action = String((e && e.parameter && e.parameter.action) || "").trim();
 
+    if(action==="native_audio_completion"){
+      const p=e&&e.parameter||{};
+      return json_(skAudioCompletion_(p.task_id,p.lang,p.release_tag,p.callback_nonce));
+    }
     if (action === "audio_reconcile") {
       const props = PropertiesService.getScriptProperties();
       const expected = String(props.getProperty("SOULKEY_AUDIO_RECONCILE_KEY") || "");
@@ -174,27 +178,8 @@ function doPost(e) {
         }
         if(nativeSheetsAction==="delivery_index"){
           const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
-          if(!/^P263-L0[1-4]$/.test(id))
-            return json_({ok:false,stage:"native_sheets",reason:"current_period_only"});
-          const lock=LockService.getScriptLock();
-          if(!lock.tryLock(1000))return json_({ok:false,stage:"native_sheets",reason:"busy"});
-          try{
-            const source=soulkeyNextSources_(id)[0];
-            if(!source)return json_({ok:false,stage:"native_sheets",reason:"english_final_missing"});
-            const terms=skNQTerms_(),rows=[];
-            soulkeyNextSelectedCodes_(id,"audio").forEach(function(lang){
-              try{
-                const epoch=skShareEpoch_(id,lang);
-                const requested=skAudioPayload_(source,lang,terms);
-                if(requested)requested.share_epoch=epoch;
-                const receipt=skAudioReceipt_(source,lang);
-                const ready=skSharePublish_(source,lang,receipt,requested);
-                if(ready)skShareSaveManuscript_(source,lang,requested);
-                rows.push({task:id,language:lang,indexed:ready});
-              }catch(e){rows.push({task:id,language:lang,indexed:false,error:String(e&&e.message||e).slice(0,120)});}
-            });
-            return json_({ok:true,stage:"native_sheets",mode:"delivery_index",diagnostics:rows});
-          }finally{lock.releaseLock();}
+          const result=skShareRepairLesson_(id);
+          return json_({ok:result.ok,stage:"native_sheets",mode:"delivery_index",reason:result.reason,diagnostics:result.rows||[]});
         }
         if(nativeSheetsAction==="delivery_batch"){
           const id=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
@@ -6860,6 +6845,7 @@ function saveReview_(taskId, kind, segments, learnedTerms) {
     } catch (err) {
       Logger.log("English fast cache deferred: " + String(err));
     }
+    if(Number((String(taskId).match(/^P(\d+)-/)||[])[1])>=SK_NEXT_AUTO_MIN_PERIOD)soulkeyNextWake_("english_final");
   }
 
   return {
@@ -6873,7 +6859,6 @@ function saveReview_(taskId, kind, segments, learnedTerms) {
 }
 
 function learnEnglishTerms_(pairs) {
-  if(pairs.length)skShareInvalidateTerms_();
   const sheet = getSheetByName_("專有名詞庫");
   const values = sheet.getDataRange().getValues();
   const rowByZh = {};
@@ -6883,6 +6868,15 @@ function learnEnglishTerms_(pairs) {
     if (zh) rowByZh[zh] = r + 1;
   }
 
+  // Only actual QA-glossary changes invalidate the term revision. Merely
+  // relearning the identical locked term must not hide completed deliveries.
+  const changes=pairs.slice(0,100).some(function(pair){
+    const zh=String(pair.zh||"").trim(),en=String(pair.en||"").trim();
+    if(!zh||!en)return false;
+    const old=rowByZh[zh]?values[rowByZh[zh]-1]:null;
+    return !old||String(old[3]||"").trim()!==en||String(old[8]).toLowerCase()!=="true";
+  });
+  if(changes)skShareInvalidateTerms_();
   pairs.slice(0, 100).forEach(function(pair) {
     const zh = String(pair.zh || "").trim();
     const en = String(pair.en || "").trim();

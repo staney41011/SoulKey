@@ -522,6 +522,47 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
 // fighting for the same script lock at the same instant.
 // Persist the next phase BEFORE running a potentially time-limited stage.
 // A killed execution cannot trap the next invocation in the same phase.
+// P265 postmortem: bounded, work-conserving continuation. Keep the five-minute
+// watchdog; never create a second recurring scheduler or bypass stage locks.
+function soulkeyNextWorkCount_(r){
+  return ["translated","reviewed","queued","imported","repaired"].reduce(function(n,k){return n+Math.max(0,Number(r&&r[k])||0);},0);
+}
+function soulkeyNextExplicitIdle_(r){
+  return !!r&&r.ok===true&&["translated","reviewed","queued","imported","repaired"].some(function(k){return typeof r[k]==="number";})&&soulkeyNextWorkCount_(r)===0;
+}
+function soulkeyNextWake_(reason){
+  if(typeof ScriptApp==="undefined")return false;
+  const props=PropertiesService.getScriptProperties();
+  if(props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return false;
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return false;
+  try{
+    const existing=ScriptApp.getProjectTriggers().filter(function(t){return t.getHandlerFunction()==="soulkeyNextContinuation";});
+    const created=Number(props.getProperty("SOULKEY_NEXT_WAKE_AT")||0);
+    if(existing.length&&created&&Date.now()-created<600000)return true;
+    existing.forEach(function(t){ScriptApp.deleteTrigger(t);});
+    const today=soulkeyNextNow_().slice(0,10);
+    let budget={};try{budget=JSON.parse(props.getProperty("SOULKEY_NEXT_WAKE_BUDGET")||"{}");}catch(_){}
+    if(budget.day!==today)budget={day:today,count:0};
+    // Extra triggers are bounded; the existing five-minute watchdog stays active.
+    if(Number(budget.count||0)>=60)return false;
+    let runtime={};try{runtime=JSON.parse(props.getProperty("SOULKEY_NEXT_COORDINATOR_RUNTIME")||"{}");}catch(_){}
+    // Conservative guard for extra wakeups; the baseline scheduler is unaffected.
+    if(runtime.day===today&&Number(runtime.observed_ms||0)+Number(runtime.estimated_timeout_ms||0)>=60*60*1000)return false;
+    ScriptApp.newTrigger("soulkeyNextContinuation").timeBased().after(60000).create();
+    budget.count=Number(budget.count||0)+1;
+    props.setProperty("SOULKEY_NEXT_WAKE_AT",String(Date.now()));
+    props.setProperty("SOULKEY_NEXT_WAKE_REASON",String(reason||"").slice(0,60));
+    props.setProperty("SOULKEY_NEXT_WAKE_BUDGET",JSON.stringify(budget));
+    return true;
+  }catch(e){Logger.log("[NEXT-WAKE] "+String(e&&e.message||e).slice(0,120));return false;}finally{lock.releaseLock();}
+}
+function soulkeyNextContinuation(e){
+  const uid=String(e&&e.triggerUid||"");
+  if(!uid)return {ok:false,reason:"trigger_event_required"};
+  ScriptApp.getProjectTriggers().filter(function(t){return t.getHandlerFunction()==="soulkeyNextContinuation"&&t.getUniqueId()===uid;}).forEach(function(t){ScriptApp.deleteTrigger(t);});
+  return soulkeyNextCoordinator();
+}
 function soulkeyNextCoordinator(){
   const props=PropertiesService.getScriptProperties();
   if(props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return {ok:false,reason:"disabled"};
@@ -532,7 +573,7 @@ function soulkeyNextCoordinator(){
   const checkpointKey="SOULKEY_NEXT_COORDINATOR_CHECKPOINT";
   const runtimeKey="SOULKEY_NEXT_COORDINATOR_RUNTIME";
   const stages=["translation","qa","audio"];
-  let phase,lease,started,checkpoint;
+  let phase,lease,started,checkpoint,wakeAfter=false;
   function read(key){
     try{return JSON.parse(props.getProperty(key)||"{}")||{};}catch(_){return {};}
   }
@@ -579,7 +620,23 @@ function soulkeyNextCoordinator(){
     if(result)props.setProperty("SOULKEY_RECOVERY_LAST_TURN","manual");
     else{
       props.setProperty("SOULKEY_RECOVERY_LAST_TURN","normal");
-      result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
+      // Skip truly idle phases only when there is ample remaining runtime.
+      // Each actual processing stage retains its own execution and quota limits.
+      for(let scan=0;scan<3;scan++){
+        result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
+        if(!soulkeyNextExplicitIdle_(result)||Number(result.pending_audio||0)>0||Date.now()-started>20000||scan===2)break;
+        phase=(phase+1)%stages.length;
+        checkpoint.phase=stages[phase];
+        props.setProperty(phaseKey,stages[(phase+1)%stages.length]);
+        props.setProperty(checkpointKey,JSON.stringify(checkpoint));
+      }
+      const productive=soulkeyNextWorkCount_(result)>0;
+      let idlePolls=Number(props.getProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS")||0);
+      if(productive){idlePolls=0;wakeAfter=true;}
+      else if(result&&result.ok===true&&Number(result.pending_audio||0)>0&&idlePolls<3){idlePolls++;wakeAfter=true;}
+      props.setProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS",String(idlePolls));
+      // Prioritize draining already published audio, without repeated dispatch.
+      if(result&&Number(result.imported||0)>0&&Number(result.pending_audio||0)>0)props.setProperty(phaseKey,"audio");
     }
     checkpoint.state=result&&result.ok===false?"deferred":"returned";
     checkpoint.reason=String(result&&(result.reason||result.error||(result.last&&result.last.reason))||"").slice(0,160);
@@ -596,6 +653,7 @@ function soulkeyNextCoordinator(){
       account(checkpoint.elapsed_ms,checkpoint.day);
       props.setProperty(checkpointKey,JSON.stringify(checkpoint));
       props.deleteProperty(leaseKey);
+      if(wakeAfter)soulkeyNextWake_("productive");
     }
   }
 }
@@ -617,7 +675,7 @@ function soulkeyNextStop(){
   PropertiesService.getScriptProperties()
     .setProperty("SOULKEY_NEXT_ENABLED","no");
   ScriptApp.getProjectTriggers().filter(function(x){
-    return ["soulkeyNextTick","soulkeyNextQATick","soulkeyNextAudioTick","soulkeyNextCoordinator"]
+    return ["soulkeyNextTick","soulkeyNextQATick","soulkeyNextAudioTick","soulkeyNextCoordinator","soulkeyNextContinuation"]
       .indexOf(x.getHandlerFunction())>=0;
   }).forEach(function(x){ScriptApp.deleteTrigger(x);});
   return {ok:true,enabled:false};
@@ -632,6 +690,9 @@ function soulkeyNextStatus(){
       return x.getHandlerFunction()==="soulkeyNextCoordinator";
     }).length,
     coordinator_phase:p.getProperty("SOULKEY_NEXT_COORDINATOR_PHASE")||"translation",
+    continuation_pending:ScriptApp.getProjectTriggers().some(function(x){return x.getHandlerFunction()==="soulkeyNextContinuation";}),
+    continuation_reason:p.getProperty("SOULKEY_NEXT_WAKE_REASON")||"",
+    continuation_budget:(function(){try{return JSON.parse(p.getProperty("SOULKEY_NEXT_WAKE_BUDGET")||"null");}catch(_){return null;}})(),
     coordinator_checkpoint:(function(){try{return JSON.parse(p.getProperty("SOULKEY_NEXT_COORDINATOR_CHECKPOINT")||"null");}catch(_){return null;}})(),
     coordinator_runtime:(function(){try{return JSON.parse(p.getProperty("SOULKEY_NEXT_COORDINATOR_RUNTIME")||"null");}catch(_){return null;}})(),
     translation_request_usage:{day:p.getProperty("SOULKEY_NEXT_SHEETS_DAY")||"",used:Number(p.getProperty("SOULKEY_NEXT_SHEETS_USED")||0),limit:SK_NEXT_DAILY_LIMIT},

@@ -53,18 +53,20 @@ function soulkeyStudioGlossaryUpsert_(request){
           ok:false,error:"existing_translation_conflict_requires_review",
           name:name};
       mode="existing";
-      if(en && !String(prev[3]||"").trim())
+      if(en && !String(prev[3]||"").trim()){
+        skShareInvalidateTerms_();
         sheet.getRange(index,4).setValue(en);
+      }
       if(desc && !String(prev[2]||"").trim())
         sheet.getRange(index,3).setValue(desc);
     }else{
       const row=new Array(Math.max(sheet.getLastColumn(),21)).fill("");
       row[0]=name;row[1]=category;row[2]=desc;row[3]=en;
       row[8]=false;row[9]="SoulKey Studio 中央同步";
+      if(en)skShareInvalidateTerms_();
       sheet.appendRow(row);
     }
     SpreadsheetApp.flush();
-    skShareInvalidateTerms_();
     return {source:"soulkey-bridge",type:"glossary_saved",
       ok:true,mode:mode,name:name};
   }finally{lock.releaseLock();}
