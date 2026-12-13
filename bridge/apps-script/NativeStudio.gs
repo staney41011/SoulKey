@@ -240,9 +240,10 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
     if(audioSelected){
       item.tts_source_url=soulkeyStudioArtifactFile_(source.folder,
         "sheets.native_tts."+lang+".source.json");
+      let requested=null,receipt=null;
       try{
-        const requested=skAudioPayload_(source,lang,terms);
-        const receipt=skAudioReceipt_(source,lang);
+        requested=skAudioPayload_(source,lang,terms);
+        receipt=skAudioReceipt_(source,lang);
         const strictPair=Number(source.period)>=263;
         const approvedManuscript=strictPair?skAudioVerifiedSource_(source,lang,requested):"";
         item.verified_manuscript_url=approvedManuscript;
@@ -282,6 +283,7 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
             }else{
               item.audio_url="https://drive.google.com/file/d/"+
                 encodeURIComponent(receipt.mp3_drive_id)+"/view";
+              item.source_mp3_bytes=Number(f.getSize());
               audioDone++;
             }
           }else if(item.audio_state==="needs_review"){
@@ -297,9 +299,9 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
       // Classroom audio is a separate Drive copy, not part of the
       // quality/publish gate. It may lag behind without hiding the original.
       try{
-        const sourceReceipt=skAudioReceipt_(source,lang);
+        const sourceReceipt=receipt;
         const playback=skPlaybackReceipt_(source,lang);
-        const current=skAudioPayload_(source,lang,terms);
+        const current=requested;
         const semanticReady=current && (
           current.review==="approved_english_final" ||
           current.review==="approved_risk_based_not_full"||current.review==="approved_full_semantic");
@@ -318,7 +320,14 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
           const tag=skPlaybackOwned_(target);
           if(skPlaybackFileValid_(target) &&
              tag && tag.tag===playback.release_tag &&
+             (!skShareModern_(id)||(tag.task===id&&tag.lang===lang&&tag.sha===current.sha&&
+             tag.review===current.review&&tag.tier==="formal"&&tag.source_mp3_id===sourceReceipt.mp3_drive_id&&
+             target.getId()!==sourceReceipt.mp3_drive_id&&Number(target.getSize())===item.source_mp3_bytes&&
+             (!sourceReceipt.mp3_bytes||Number(sourceReceipt.mp3_bytes)===item.source_mp3_bytes)&&
+             target.getParents().hasNext()&&target.getParents().next().getId()===playback.classroom_folder_id))&&
              target.getName()===playback.dest_filename){
+            item.classroom_copy_sha=current.sha;
+            item.classroom_copy_review=current.review;
             item.classroom_copy_url=target.getUrl();
             item.classroom_copy_id=target.getId();
             item.classroom_copy_state="copied";
@@ -336,12 +345,15 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
     const share=skShareModern_(id)?skShareReadEntry_(id,lang):null;
     item.share_ready=!!(item.audio_state==="done" && item.classroom_copy_tier==="formal" &&
       item.classroom_copy_url && (!skShareModern_(id) || (share&&share.file&&
-      share.file.id===item.classroom_copy_id)));
+      share.file.id===item.classroom_copy_id&&share.sha===item.classroom_copy_sha&&
+      share.review===item.classroom_copy_review&&Number(share.file.size)===item.source_mp3_bytes)));
+    if(skShareModern_(id)&&audioSelected&&item.audio_state==="done"&&!item.share_ready)
+      blockers.push(lang+": 課堂副本或分享連結尚未通過驗證");
     results.push(item);
   });
   const release=blockers.length===0 &&
     selectedAudio.every(function(lang){
-      return results.some(function(item){return item.lang===lang && item.audio_state==="done";});
+      return results.some(function(item){return item.lang===lang && item.audio_state==="done" && (!skShareModern_(id)||item.share_ready);});
     });
   return Object.assign(common,{
     state:release?"ready_risk_based":"processing_or_needs_review",
@@ -371,7 +383,7 @@ function soulkeyStudioManualCorrection_(req){
   const lock=LockService.getScriptLock();
   lock.waitLock(20000);
   try{
-    const source=soulkeyNextSources_().find(function(x){return x.task===taskId;});
+    const source=soulkeyNextSources_(taskId).find(function(x){return x.task===taskId;});
     if(!source)throw new Error("english_final_missing_or_stale");
     const draft=skNQDraft_(source,lang);
     if(!draft)throw new Error("draft_missing");
@@ -663,15 +675,11 @@ function soulkeyStudioOverview_(taskId){
   const termsEpoch=String(properties["SOULKEY_SHARE_TERMS_EPOCH"]||"");
   function indexItem(lang){
     try{
-      const r=JSON.parse(properties[skShareKey_(id,lang)]||"null");
-      const expected=epoch+"|"+(lang==="en"?"":termsEpoch);
-      if(!r||r.task_id!==id||r.language!==lang||r.epoch!==expected||
-         !r.sha||!r.file||!r.file.id||r.file.native_verified!==true||
-         r.file.audio_kind!=="formal_aligned"||
-         (lang!=="en"&&Number(registered.period)>=266&&r.review!=="approved_full_semantic"))return null;
+      const r=skShareReadEntry_(id,lang,properties);
+      if(!r)return null;
       const f=DriveApp.getFileById(r.file.id),meta=skPlaybackOwned_(f);
       if(!skPlaybackFileValid_(f)||!meta||meta.task!==id||meta.lang!==lang||
-         meta.sha!==r.sha||meta.tier!=="formal"||!meta.source_mp3_id||
+         meta.sha!==r.sha||meta.review!==r.review||meta.tier!=="formal"||!meta.source_mp3_id||
          (lang!=="en"&&Number(registered.period)>=266&&meta.review!=="approved_full_semantic")||
          f.getName()!==r.file.name||Number(f.getSize())!==Number(r.file.size))return null;
       return {lang:lang,audio_selected:true,translation_ready:true,

@@ -74,3 +74,18 @@ assert.equal(v.audio_done,0);
 assert(v.languages.some(x=>x.preview_audio_url.includes("fake_drive_")));
 assert.equal(ctx.soulkeyStudioNativeStatus_("P260-L01").ok,false);
 console.log("PASS P261 backend refuses stale QA, revised audio and legacy tasks");
+
+// A technically complete original alone cannot pass the modern release gate.
+audioReview=false;
+source.period=265;source.task="P265-L01";
+ctx.readTasks_=()=>[{id:source.task,period:265}];
+ctx.skShareModern_=()=>true;
+ctx.skAudioVerifiedSource_=()=>"manuscript";
+ctx.skShareReadEntry_=()=>null;
+ctx.skPlaybackReceipt_=()=>null;
+ctx.DriveApp={getFileById:fid=>({getName:()=>source.task+"-"+fid.split("_").pop()+"-sha-"+fid.split("_").pop()+".mp3",
+  getUrl:()=>fid,getSize:()=>1000,isTrashed:()=>false})};
+v=ctx.soulkeyStudioNativeStatus_(source.task);
+assert.equal(v.audio_done,2);
+assert.equal(v.can_publish,false);
+assert(v.blockers.some(b=>b.includes("分享連結")));

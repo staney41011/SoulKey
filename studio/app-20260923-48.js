@@ -241,6 +241,7 @@ const ttsShareLinksCache = {};
 const ttsShareLinksFetchedAt = {};
 const ttsShareLinkErrors = {};
 let ttsShareLoadingTask = "";
+const ttsShareRequestIds = {};
 let scheduleDraftPeriod = null;
 let scheduleDraftOrder = [];
 
@@ -2292,8 +2293,11 @@ function renderTtsShare(task){
   const state=document.getElementById("tts-share-copy-state");
   if(!panel || !textarea || !button || !task || !window.SoulKeyTTSShare) return;
 
+  const modern=Number(task.period)>=263;
+  const waiting=modern && (ttsShareLoadingTask===task.id || !!ttsShareLinkErrors[task.id] ||
+    !bridgeAuthenticated || !ttsShareLinksCache[task.id]);
   const result=window.SoulKeyTTSShare.build(
-    task,Number(task.period)>=263 ? ttsShareLinksCache[task.id] :
+    task,modern ? (waiting ? null : ttsShareLinksCache[task.id]) :
       (ttsShareLinksCache[task.id] || courseFilesCache[task.id])
   );
   panel.hidden=!result.eligible;
@@ -2308,12 +2312,37 @@ function renderTtsShare(task){
   const changedLesson=textarea.dataset.taskId!==String(task.id);
   // Preserve edits when the same lesson receives a new Drive snapshot.
   const previous=String(textarea.dataset.generatedMessage||"");
-  if(changedLesson || !previous || textarea.value===previous ||
-     (Number(task.period)>=263 && previous!==result.message)){
-    textarea.value=result.message;
+  if(waiting){
+    if(changedLesson){
+      textarea.value="";
+      textarea.dataset.generatedMessage="";
+      textarea.dataset.taskId=String(task.id);
+    }
+    textarea.hidden=true;
+    button.disabled=true;
+    if(badge){
+      badge.className="badge";
+      badge.textContent=ttsShareLinkErrors[task.id]?"查驗未完成":"正在核對正式音檔";
+    }
+    if(note)note.textContent=ttsShareLinkErrors[task.id]?
+      "中央清單暫時無法讀取，請重新查驗。":!bridgeAuthenticated?
+      "請先連線到控制中心。":"正在核對這堂課的正式分享連結…";
+    if(state)state.textContent="";
+    const retry=document.getElementById("tts-share-refresh");
+    if(retry){
+      retry.hidden=!ttsShareLinkErrors[task.id];
+      retry.onclick=()=>requestTtsShareLinks(task.id,true);
+    }
+    return;
   }
+  textarea.hidden=false;
+  // Keep a user's edits across refreshes, but never silently copy obsolete links.
+  const edited=!changedLesson && previous && textarea.value!==previous;
+  if(!edited)textarea.value=result.message;
   textarea.dataset.taskId=String(task.id);
   textarea.dataset.generatedMessage=result.message;
+  const links=value=>(String(value).match(/https?:\/\/[^\s]+/g)||[]).sort().join("\n");
+  const stale=()=>modern && links(textarea.value)!==links(result.message);
   if(badge){
     const formalCount=Math.max(0,result.readyCount-(result.reviewCount||0));
     badge.textContent=result.expectedCount
@@ -2341,12 +2370,17 @@ function renderTtsShare(task){
   } else if(note && ttsShareLoadingTask===task.id) {
     note.textContent=Number(task.period)>=263?"正在讀取中央已驗證音檔清單…":"正在核對正式音檔…";
   }
-  button.disabled=!result.hasLinks || (Number(task.period)>=263 &&
-    (!bridgeAuthenticated || !!ttsShareLinkErrors[task.id]));
+  const checkCopy=()=>{
+    button.disabled=!result.hasLinks || (modern && (!bridgeAuthenticated ||
+      !!ttsShareLinkErrors[task.id] || ttsShareLoadingTask===task.id || stale()));
+    if(state)state.textContent=stale()?"編輯內容的連結與中央清單不同，請核對或還原連結後再複製。":"";
+  };
+  textarea.oninput=checkCopy;
+  checkCopy();
   button.onclick=()=>{
     const text=textarea.value;
     if(!result.hasLinks || !text.trim() || (Number(task.period)>=263 &&
-       (!bridgeAuthenticated || ttsShareLinkErrors[task.id]))) return;
+       (!bridgeAuthenticated || ttsShareLinkErrors[task.id] || ttsShareLoadingTask===task.id || stale()))) return;
     const mark=message=>{if(state) state.textContent=message;};
     if(navigator.clipboard && window.isSecureContext){
       navigator.clipboard.writeText(text).then(()=>mark("整則音檔訊息已複製，可貼到 LINE／WhatsApp。"))
@@ -2378,13 +2412,13 @@ function ttsShareLinksFailed(taskId,reason) {
 function requestTtsShareLinks(taskId,force=false){
   const id=String(taskId||"").trim();
   if(!id) return false;
-  if(!force && ttsShareLinksCache[id] &&
+  if(!force && !ttsShareLinkErrors[id] && ttsShareLinksCache[id] &&
     Date.now() - Number(ttsShareLinksFetchedAt[id]||0)<60000) return true;
-  if(ttsShareLoadingTask===id && !force) return true;
+  if(ttsShareLoadingTask===id) return true;
   ttsShareLoadingTask=id;
   delete ttsShareLinkErrors[id];
   const task=tasks.find(x=>String(x.id)===id);
-  if(task && currentView==="task-detail") renderTtsShare(task);
+  if(task && currentView==="task-detail" && String(selectedTaskId)===id) renderTtsShare(task);
   const sent=jsonpBridgeRequest({action:"tts_share_links",task_id:id});
   if(!sent) ttsShareLinksFailed(id,"控制中心未連線");
   return sent;
@@ -4840,6 +4874,8 @@ function jsonpBridgeRequest(fields){
   });
 
   const action=String(fields.action||"");
+  const shareTask=action==="tts_share_links"?String(fields.task_id||""):"";
+  if(shareTask)ttsShareRequestIds[shareTask]=callbackName;
   const timeoutMs=action==="status_health"?20000:
     action==="tasks_get"?45000:
       action==="native_overview_get"?45000:
@@ -4854,11 +4890,19 @@ function jsonpBridgeRequest(fields){
     if(watchdog) window.clearTimeout(watchdog);
     try{delete window[callbackName];}catch(_){}
     script.remove();
+    if(shareTask){
+      if(ttsShareRequestIds[shareTask]!==callbackName)return false;
+      delete ttsShareRequestIds[shareTask];
+    }
     return true;
   };
 
   window[callbackName]=(data)=>{
     if(!cleanup()) return;
+    if(shareTask && (data?.type!=="tts_share_links" || String(data.task_id||"")!==shareTask)){
+      ttsShareLinksFailed(shareTask,"回傳的課程不一致");
+      return;
+    }
     window.dispatchEvent(new MessageEvent("message",{data}));
   };
 
