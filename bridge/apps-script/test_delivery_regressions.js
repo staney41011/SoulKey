@@ -10,7 +10,7 @@ const language=code=>({language_code:code,audio_source:"tts",audio_enabled:true}
 const ctx=vm.createContext({
   PropertiesService:{getScriptProperties:()=>props},LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
   Utilities:{formatDate:()=>new Date().toISOString()},Logger:{log(){}},
-  LANGUAGE_PLAN_SHEET_NAME:"plan",getSheetByName_:()=>({getDataRange:()=>({getDisplayValues:()=>[]})}),
+  LANGUAGE_PLAN_SHEET_NAME:"plan",getSheetByName_:()=>({getDataRange:()=>({getDisplayValues:()=>[],getValues:()=>[]})}),
   readTasks_:()=>[{id,period:265,en:"完成"},{id:"P266-L01",period:266,en:"待確認"}],
   readLanguagePlan_:()=>[language("en"),language("th"),...(textOnly?[{language_code:"km",transcript_enabled:true,transcript_source:"ai"}]:[])],
   DriveApp:{getFileById:fid=>{
@@ -84,5 +84,36 @@ assert.equal(saved.length,1);assert.equal(saved[0][5],"已交付");
 const auditRow=[{id:1,selected_for_ai:true,hard_errors:[]}];
 for(const d of [{grade:"A"},{grade:"B_editorial",review_model:"reviewer"},
   {grade:"B_verified",review_model:"one",corrected_text:"x",candidate_model:"one",verified_model:"one"}])
+{
   assert.equal(ctx.skNQSummary_(auditRow,{1:d},true).state,"needs_review");
+  assert(ctx.skNQInitialNeeded_(d,true));
+  assert(!ctx.skNQInitialNeeded_(d,false));
+}
+assert(ctx.skNQInitialNeeded_({grade:"A",review_model:"   "},true));
+assert(!ctx.skNQInitialNeeded_({grade:"A",review_model:"reviewer"},true));
+assert(!ctx.skNQInitialNeeded_({grade:"C",repair_attempts:4},true));
+assert(!ctx.skNQInitialNeeded_({grade:"B_pending",candidate_model:"one",corrected_text:"candidate"},true));
+assert(ctx.skNQInitialNeeded_({grade:"B_pending",candidate_model:"one"},true));
 console.log("PASS active period, idle rotation, missing copies, source alignment, jobs, QA gates");
+
+// A stale status can be fixed without a translation sweep. Verify exact
+// identity, counts, version and selection again inside the lock.
+const active=ctx.readTasks_().slice(0,1),updates=[];
+source.source_file_id="en-file";
+const completed=[id,"rev",1,1,1,"待Gemma QA","time","","en-file","full","待QA","memo"];
+const data=[["header"],["ARCHIVED_"+id,...completed.slice(1)],completed.slice()];
+const tab={getDataRange:()=>({getValues:()=>data.map(r=>r.slice())}),
+  getRange:i=>({getValues:()=>[data[i-1].slice()]}),
+  getRangeList:r=>({setValue:v=>{updates.push([Array.from(r),v]);data[2][5]=data[2][10]=v;}})};
+ctx.getSheetByName_=()=>tab;ctx.SpreadsheetApp.flush=()=>{};
+ctx.soulkeyNextSources_=()=>[source];
+const sync=()=>ctx.soulkeyNextSyncDeliveryJobs_(active,[],props.getProperties(),props);
+assert.equal(sync(),1);assert.deepEqual(updates,[[["F3","K3"],"已交付"]]);
+assert.equal(sync(),0);assert.equal(data[1][5],"待Gemma QA");
+for(const [col,value] of [[1,"stale"],[2,2],[3,0],[4,2],[5,"待人工確認"],[7,"blocked"],[8,"other"],[10,"pending"]]){
+  data[2]=completed.slice();data[2][col]=value;assert.equal(sync(),0);
+}
+data[2]=completed.slice();data.push(completed.slice());assert.equal(sync(),0);data.pop();
+ctx.soulkeyNextSources_=()=>{delete state[key];return [source];};assert.equal(sync(),0);
+assert.equal(updates.length,1);
+console.log("PASS verified job tab catch-up and concurrency guards");

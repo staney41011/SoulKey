@@ -60,12 +60,35 @@ const expired=ctx.skAudioNewCallback_("P999-L01","es",tag);
 const k=ctx.skAudioCallbackKey_(expired),v=JSON.parse(store.get(k));v.expires=Date.now()-1;store.set(k,JSON.stringify(v));
 assert.equal(ctx.skAudioCompletion_("P999-L01","es",tag,expired).reason,"invalid_or_expired_callback");
 ctx.skAudioCallbackCleanup_(prop);assert.equal(store.has(k),false);
-// Confirm an identical learned glossary term cannot invalidate other lessons.
-let invalidations=0;
+// Reject legacy blanket learning, ambiguous choices and conflicting translations.
 const termRows=[["header"],["term","","","Dao",null,null,null,null,true,"note"]];
-const sheet={getDataRange:()=>({getValues:()=>termRows}),getRange:()=>({setValue(){}}),appendRow(){},getLastRow:()=>2};
-const terms=vm.createContext({getSheetByName_:()=>sheet,skShareInvalidateTerms_:()=>invalidations++});
+let edits=0;
+const sheet={
+ getDataRange:()=>({getValues:()=>termRows.map(x=>x.slice())}),
+ getRange:(r,c)=>({setValue(v){edits++;termRows[r-1][c-1]=v;},getDisplayValues:()=>[termRows[r-1].map(String)]}),
+ appendRow(r){edits++;termRows.push(r);},getLastRow:()=>termRows.length,getLastColumn:()=>21
+};
+const terms=vm.createContext({getSheetByName_:()=>sheet,LockService:ctx.LockService,
+ SpreadsheetApp:{flush(){}},PropertiesService:ctx.PropertiesService,
+ Utilities:{newBlob:s=>({getBytes:()=>Buffer.from(s)})}});
+for(const path of ["NativeNext","NativeQuality","NativeStudio","NativeAudio"])
+ vm.runInContext(fs.readFileSync(__dirname+"/"+path+".gs","utf8"),terms);
 vm.runInContext(code.slice(code.indexOf("function learnEnglishTerms_("),code.indexOf("function bridgeClientHtml_(")),terms);
-terms.learnEnglishTerms_([{zh:"term",en:"Dao"}]);assert.equal(invalidations,0);
-terms.learnEnglishTerms_([{zh:"term",en:"Dao cultivation"}]);assert.equal(invalidations,1);
-console.log("PASS bounded continuation, idle skipping, scoped completion/replay/expiry, and no-op glossary protection");
+store.set("SOULKEY_SHARE_TERMS_EPOCH","legacy-epoch");
+const term={zh:"term",en:"Dao",confirmed:true};
+assert.equal(terms.learnEnglishTerms_([{zh:"other",en:"auto"}]).length,0);
+assert.equal(terms.learnEnglishTerms_([term,term])[0].ok,true);
+assert.equal(terms.learnEnglishTerms_([{...term,en:"conflict"}])[0].ok,false);
+assert.equal(terms.learnEnglishTerms_([term,{...term,en:"other"}])[0].error,"ambiguous_translation");
+assert.equal(edits,0);assert.equal(termRows[1][3],"Dao");
+const prior=terms.skNQLegacyTerms_(terms.skNQParseTerms_(termRows));
+assert.equal(terms.learnEnglishTerms_([{zh:"test",en:"Practice",confirmed:true}])[0].ok,true);
+assert.equal(edits,1);assert.equal(termRows.at(-1)[8],true);
+assert.equal(store.get("SOULKEY_SHARE_TERMS_EPOCH"),"legacy-epoch");
+assert.equal(store.get("SOULKEY_QA_LEGACY_TERMS_V154"),JSON.stringify(prior));
+const result=terms.soulkeyStudioGlossaryUpsert_({name:"new",en:"Word",aliases:"alias",request_id:"abc"});
+assert(result.ok&&result.request_id==="abc"&&result.term.aliases==="alias"&&!result.term.locked);
+assert.equal(terms.soulkeyStudioGlossaryUpsert_({name:"new",en:"Word",confirm_english:true}).term.locked,true);
+assert.equal(store.get("SOULKEY_QA_LEGACY_TERMS_V154"),JSON.stringify(prior));
+assert.equal(store.get("SOULKEY_SHARE_TERMS_EPOCH"),"legacy-epoch");
+console.log("PASS bounded continuation, scoped completion, confirmed glossary writes and history protection");

@@ -8,6 +8,7 @@ on:
       - studio/language-delivery.js
       - studio/tests/test_language_delivery_layout.cjs
       - studio/tests/test_tts_share_message.cjs
+      - studio/tests/test_central_terms.cjs
       - studio/tests/test_english_draft_save_receipt.cjs
       - studio/tests/test_english_drive_authority.cjs
       - studio/tests/test_english_independent_store.cjs
@@ -53,6 +54,7 @@ on:
       - studio/language-delivery.js
       - studio/tests/test_language_delivery_layout.cjs
       - studio/tests/test_tts_share_message.cjs
+      - studio/tests/test_central_terms.cjs
       - studio/tests/test_english_draft_save_receipt.cjs
       - studio/tests/test_english_drive_authority.cjs
       - studio/tests/test_english_independent_store.cjs
@@ -109,6 +111,7 @@ jobs:
       - name: Verify TTS share message includes only valid Drive audio
         run: |
           node studio/tests/test_tts_share_message.cjs
+          node studio/tests/test_central_terms.cjs
           node studio/tests/test_english_draft_save_receipt.cjs
           node studio/tests/test_english_drive_authority.cjs
           node studio/tests/test_english_independent_store.cjs
@@ -151,7 +154,7 @@ jobs:
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261213-verified-delivery" in html
+          assert "app-20260923-48.js?v=20261214-central-terms" in html
           assert "native-pipeline.js?v=20261212-full-qa" in html
           assert "tts-share-message.js?v=20261213-verified-share" in html
           assert "id=\"tts-share-copy\"" in html

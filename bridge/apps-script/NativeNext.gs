@@ -571,6 +571,58 @@ function soulkeyNextDeliveryEntries_(id,snapshot,planRows){
   const entries=audio.map(function(l){return skShareReadEntry_(id,l,snapshot);});
   return entries.every(Boolean)?entries:null;
 }
+// Keep the task tab current between full translation sweeps. Only flip the
+// two system-owned statuses on an unambiguous, fully translated job. Never
+// rewrite source identities, timestamps, counts, historical rows or notes.
+function soulkeyNextSyncDeliveryJobs_(active,plans,snapshot,props){
+  const candidates=new Map();
+  active.forEach(function(t){
+    const id=t.id;
+    if(!/^P\d+-L\d+$/.test(id)||t.en!=="完成")return;
+    const entries=soulkeyNextDeliveryEntries_(id,snapshot,plans);
+    if(!entries||candidates.has(id)){candidates.set(id,null);return;}
+    candidates.set(id,{entries:entries,count:soulkeyNextSelectedCodes_(id,"translation",plans).length});
+  });
+  if(!Array.from(candidates.values()).some(Boolean))return 0;
+  const tab=getSheetByName_(SK_NEXT_JOBS_TAB);
+  const rows=tab.getDataRange().getValues(),changes=[];
+  const counts=new Map();
+  rows.slice(1).forEach(function(r){counts.set(r[0],(counts.get(r[0])||0)+1);});
+  rows.forEach(function(row,i){
+    const job=candidates.get(row[0]);
+    if(!i||!job||counts.get(row[0])!==1||!row[1]||!row[8]||row[7]||
+      !(Number(row[2])>0)||Number(row[3])!==Number(row[4])||
+      Number(row[4])!==Number(row[2])*job.count)return;
+    if(row[5]==="待Gemma QA"&&row[10]==="待QA")changes.push({row:i+1,id:row[0],values:row,job:job});
+  });
+  if(!changes.length)return 0;
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return 0;
+  try{
+    const ranges=[];
+    const todo=changes.filter(function(c){
+      const source=soulkeyNextSources_(c.id).find(function(x){return x.task===c.id;});
+      return source&&source.source_file_id===c.values[8]&&source.segments.length===Number(c.values[2])&&
+        soulkeyNextSha_(JSON.stringify(source.segments.map(function(x){return [x.id,x.start,x.end,x.text];})))===c.values[1];
+    });
+    const latest=props.getProperties();
+    if(latest.SOULKEY_ACTIVE_PRODUCTION_PERIOD!==snapshot.SOULKEY_ACTIVE_PRODUCTION_PERIOD)return 0;
+    todo.forEach(function(c){
+      if(!c.job.entries.every(function(e){
+        const k=skShareKey_(c.id,e.language);
+        return latest[k]===snapshot[k]&&!!skShareReadEntry_(c.id,e.language,latest);
+      }))return;
+      const row=tab.getRange(c.row,1,1,11).getValues()[0];
+      if(![0,1,2,3,4,5,7,8,10].every(function(k){return row[k]===c.values[k];}))return;
+      ranges.push("F"+c.row,"K"+c.row);
+    });
+    if(ranges.length){
+      tab.getRangeList(ranges).setValue("已交付");
+      SpreadsheetApp.flush();
+    }
+    return ranges.length/2;
+  }finally{lock.releaseLock();}
+}
 // On a completed period, check every index and rotate one real file per tick.
 // Continue the full stage rotation at least hourly, and resume immediately for
 // missing/expired entries. Manual requests have priority over this fast path.
@@ -578,14 +630,27 @@ function soulkeyNextIdleCheck_(props){
   const tasks=readTasks_(),period=soulkeyNextActivePeriod_(tasks);
   if(period<263)return null;
   const active=tasks.filter(function(t){return Number(t.period)===period;});
-  if(!active.length||active.some(function(t){return t.en!=="完成"||!/^P\d+-L\d+$/.test(t.id);}))return null;
+  if(!active.length)return null;
   const plans=getSheetByName_(LANGUAGE_PLAN_SHEET_NAME).getDataRange().getDisplayValues();
   const snapshot=props.getProperties();
-  let all=[];
+  if(!snapshot.SOULKEY_QA_LEGACY_TERMS_V154&&period<=265){
+    const lock=LockService.getScriptLock();
+    if(lock.tryLock(1000)){
+      try{skNQPreserveLegacyTerms_(getSheetByName_("專有名詞庫").getDataRange().getValues());}
+      catch(e){Logger.log("[QA] legacy glossary snapshot deferred");}
+      finally{lock.releaseLock();}
+    }
+  }
+  let all=[],complete=true;
   for(let i=0;i<active.length;i++){
-    const entries=soulkeyNextDeliveryEntries_(active[i].id,snapshot,plans);
-    if(!entries)return null;
-    all=all.concat(entries);
+    const t=active[i];
+    const entries=t.en==="完成"&&/^P\d+-L\d+$/.test(t.id)&&soulkeyNextDeliveryEntries_(t.id,snapshot,plans);
+    if(!entries)complete=false;
+    else all=all.concat(entries);
+  }
+  if(!complete){
+    if(all.length)soulkeyNextSyncDeliveryJobs_(active,plans,snapshot,props);
+    return null;
   }
   const cursor="SOULKEY_NEXT_DELIVERY_CURSOR";
   const index=(Number(snapshot[cursor])||0)%all.length;
@@ -606,7 +671,8 @@ function soulkeyNextIdleCheck_(props){
       return null;
     }
   }catch(e){return null;}
-  return {period:period,total:all.length,checked:id+"/"+lang};
+  const updated=soulkeyNextSyncDeliveryJobs_(active,plans,snapshot,props);
+  return {period:period,total:all.length,checked:id+"/"+lang,updated:updated};
 }
 function soulkeyNextWorkCount_(r){
   return ["translated","reviewed","queued","imported","repaired"].reduce(function(n,k){return n+Math.max(0,Number(r&&r[k])||0);},0);
@@ -716,6 +782,8 @@ function soulkeyNextCoordinator(){
         checkpoint.phase="delivery";
         checkpoint.checked=verified.checked;
         checkpoint.entries=verified.total;
+        checkpoint.jobs_updated=verified.updated;
+        checkpoint.glossary_baseline_ready=!!props.getProperty("SOULKEY_QA_LEGACY_TERMS_V154");
         checkpoint.reason="delivery_index_current";
         checkpoint.state="returned";
         return {ok:true,reason:checkpoint.reason,entries:verified.total};
@@ -732,7 +800,7 @@ function soulkeyNextCoordinator(){
         props.setProperty(checkpointKey,JSON.stringify(checkpoint));
       }
       const productive=soulkeyNextWorkCount_(result)>0;
-      if(verified&&result&&result.ok===true&&!productive&&!result.pending_audio)
+      if(verified&&result&&result.ok===true&&!productive&&!result.pending_audio&&!(result.blockers||[]).length)
         props.setProperty(auditKey,JSON.stringify({period:verified.period,at:Date.now()}));
       let idlePolls=Number(props.getProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS")||0);
       if(productive){idlePolls=0;wakeAfter=true;}

@@ -845,6 +845,9 @@ function doPost(e) {
     }
     if (action === "glossary_upsert") {
       const term=soulkeyStudioGlossaryUpsert_({
+        request_id:String(e.parameter.request_id||""),
+        confirm_english:String(e.parameter.confirm_english||"")==="true",
+        aliases:String(e.parameter.aliases||""),
         name:String((e&&e.parameter&&e.parameter.name)||""),
         en:String((e&&e.parameter&&e.parameter.en)||""),
         category:String((e&&e.parameter&&e.parameter.category)||""),
@@ -6756,9 +6759,10 @@ function saveReview_(taskId, kind, segments, learnedTerms) {
     "英文人工定稿完成"
   );
 
-  if (kind === "en" && Array.isArray(learnedTerms) && learnedTerms.length) {
-    learnEnglishTerms_(learnedTerms);
-  }
+  // A stale browser can send every suggestion in terms_json. A Final never
+  // constitutes blanket consent to promote suggestions or replace locked terms.
+  const termResults=kind==="en"&&Array.isArray(learnedTerms)?
+    learnEnglishTerms_(learnedTerms):[];
 
   appendExecutionStatus_(
     taskId,
@@ -6825,54 +6829,28 @@ function saveReview_(taskId, kind, segments, learnedTerms) {
     kind: kind,
     segment_count: normalized.length,
     finalized_at: finalizedAt,
+    term_results:termResults,
     zh_cache_ready: kind==="zh" ? zhCacheReady : undefined
   };
 }
 
 function learnEnglishTerms_(pairs) {
-  const sheet = getSheetByName_("專有名詞庫");
-  const values = sheet.getDataRange().getValues();
-  const rowByZh = {};
-
-  for (let r = 1; r < values.length; r++) {
-    const zh = String(values[r][0] || "").trim();
-    if (zh) rowByZh[zh] = r + 1;
-  }
-
-  // Only actual QA-glossary changes invalidate the term revision. Merely
-  // relearning the identical locked term must not hide completed deliveries.
-  const changes=pairs.slice(0,100).some(function(pair){
+  // Only explicitly confirmed pairs from compatible clients may be promoted.
+  // The current Studio saves each term separately and submits no pairs here.
+  const unique=new Map(),results=[];
+  pairs.slice(0,100).forEach(function(pair){
+    if(!pair||pair.confirmed!==true)return;
     const zh=String(pair.zh||"").trim(),en=String(pair.en||"").trim();
-    if(!zh||!en)return false;
-    const old=rowByZh[zh]?values[rowByZh[zh]-1]:null;
-    return !old||String(old[3]||"").trim()!==en||String(old[8]).toLowerCase()!=="true";
+    if(!zh||!en)return;
+    unique.set(zh,unique.has(zh)&&unique.get(zh)!==en?null:en);
   });
-  if(changes)skShareInvalidateTerms_();
-  pairs.slice(0, 100).forEach(function(pair) {
-    const zh = String(pair.zh || "").trim();
-    const en = String(pair.en || "").trim();
-    if (!zh || !en) return;
-
-    if (rowByZh[zh]) {
-      sheet.getRange(rowByZh[zh], 4).setValue(en);
-      sheet.getRange(rowByZh[zh], 9).setValue(true);
-      sheet.getRange(rowByZh[zh], 10).setValue("由人工英文定稿學習");
-    } else {
-      sheet.appendRow([
-        zh,
-        "宗教術語",
-        "",
-        en,
-        "",
-        "",
-        "",
-        "",
-        true,
-        "由人工英文定稿學習"
-      ]);
-      rowByZh[zh] = sheet.getLastRow();
-    }
-  });
+  for(const [name,en] of unique){
+    if(!en){results.push({name:name,ok:false,error:"ambiguous_translation"});continue;}
+    const result=soulkeyStudioGlossaryUpsert_({name:name,en:en,confirm_english:true});
+    results.push({name:name,ok:result.ok,error:result.error||""});
+    if(!result.ok&&["busy","glossary_write_unconfirmed"].includes(result.error))break;
+  }
+  return results;
 }
 
 function bridgeClientHtml_() {

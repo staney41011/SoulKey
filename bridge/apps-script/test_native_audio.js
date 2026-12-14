@@ -57,3 +57,34 @@ assert.equal(es.payload.segments[0].text,
 assert.notEqual(es.sha,ctx.skAudioFingerprint_(translated));
 assert(es.tag.startsWith("P261-L01-es-"));
 console.log("PASS next-period English + revised Sheets/Gemma4 private TTS payload");
+
+// The v154 digest covered all terms. Only an approved report with an exact
+// historical hash and unchanged sources may remain valid across a glossary edit.
+const now={...lesson,period:265,task:"P265-L02"};
+const legacy=[{english:"peace",target:{es:"paz",km:""},locked:true}];
+const added=[...legacy,{english:"hope",target:{es:"esperanza"},locked:true,chinese:"希望"}];
+const oldKey=sha(JSON.stringify({task:now.task,language:"es",draft:translated,english:segments,terms:legacy}));
+const old={task_id:now.task,lang:"es",source_file_id:now.source_file_id,state:"approved_risk_based",
+  revision_key:oldKey,decisions:{}};
+ctx.PropertiesService={getScriptProperties:()=>({getProperty:k=>k==="SOULKEY_QA_LEGACY_TERMS_V154"?JSON.stringify(legacy):null})};
+ctx.readJsonFile_=()=>old;
+assert.equal(ctx.skNQRevision_(now,"es",draft,added,old).pinned,true);
+assert.equal(ctx.skAudioPayload_(now,"es",added).review,"approved_risk_based_not_full");
+assert.equal(ctx.skNQRevision_(now,"es",draft,added,{...old,state:"needs_review"}).current,false);
+assert.equal(ctx.skNQRevision_(now,"es",draft,added,{...old,source_file_id:"different"}).current,false);
+const edited={...draft,segments:translated.map(t=>({...t,text:"edited"}))};
+assert.equal(ctx.skNQRevision_(now,"es",edited,added,old).current,false);
+const future={...now,period:266,task:"P266-L01",segments:segments.map(s=>({...s,chinese_reference:"希望"}))};
+const expectedTerms=ctx.skNQRevision_(future,"es",draft,added,null);
+assert.equal(expectedTerms.terms.length,2);
+assert.equal(expectedTerms.terms[1].chinese,"希望");
+const isolated=[{english:"peace",target:{es:"paz",km:"other"},locked:true},added[1],
+ {english:"unrelated",target:{es:"extra"},locked:true}];
+assert.equal(ctx.skNQRevision_(future,"es",draft,isolated,null).key,expectedTerms.key);
+const current={...old,task_id:future.task,revision_key:expectedTerms.key,glossary_snapshot:expectedTerms.terms};
+assert.equal(ctx.skNQRevision_(future,"es",draft,[],current).pinned,true);
+assert.equal(ctx.skNQRevision_(future,"es",edited,[],current).current,false);
+assert.equal(ctx.skNQRevision_({...future,segments:future.segments.map(s=>({...s,chinese_reference:"新稿"}))},"es",draft,[],current).current,false);
+ctx.readJsonFile_=()=>current;
+assert.equal(ctx.skAudioPayload_(future,"es",[]).review,"not_approved","glossary pin cannot bypass full QA");
+console.log("PASS legacy and new glossary isolation with intact source and QA gates");

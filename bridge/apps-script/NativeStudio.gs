@@ -15,61 +15,71 @@ function soulkeyStudioCurrentPeriod_(){
     period:newest,production_period:soulkeyNextActivePeriod_(readTasks_()),server_time:new Date().toISOString()};
 }
 
+function soulkeyStudioTermRow_(row){
+  const note=String(row[9]||"");
+  const aliases=note.match(/(?:^|\n)別名：([^\n]*)/);
+  return {name:String(row[0]||"").trim(),category:String(row[1]||""),
+    description:String(row[2]||""),en:String(row[3]||"").trim(),
+    locked:String(row[8]||"").toUpperCase()==="TRUE",note:note,
+    aliases:aliases?aliases[1].trim():""};
+}
 function soulkeyStudioGlossaryRows_(){
   const sheet=getSheetByName_("專有名詞庫");
-  const data=sheet.getDataRange().getDisplayValues();
-  return data.slice(1).map(function(row){
-    return {name:String(row[0]||"").trim(),category:String(row[1]||""),
-      description:String(row[2]||""),en:String(row[3]||""),
-      locked:String(row[8]||"").toUpperCase()==="TRUE",
-      note:String(row[9]||"")};
-  }).filter(function(x){return !!x.name;}).slice(0,800);
+  return sheet.getDataRange().getDisplayValues().slice(1).map(soulkeyStudioTermRow_)
+    .filter(function(x){return !!x.name;}).slice(0,800);
 }
-
 function soulkeyStudioGlossaryUpsert_(request){
-  const name=String(request.name||"").trim();
-  const en=String(request.en||"").trim();
+  const name=String(request.name||"").trim(),en=String(request.en||"").trim();
   const category=String(request.category||"宗教術語").trim();
   const desc=String(request.description||"").trim();
-  if(!name||name.length>80||en.length>180||
-     desc.length>500||category.length>70)
-    return {source:"soulkey-bridge",type:"glossary_saved",
-      ok:false,error:"invalid_glossary_term",name:name};
+  const aliases=String(request.aliases||"").trim();
+  const confirm=request.confirm_english===true;
+  const reply={source:"soulkey-bridge",type:"glossary_saved",ok:false,name:name,
+    request_id:String(request.request_id||"").slice(0,100)};
+  function reject(error){return Object.assign(reply,{error:error});}
+  if(!name||name.length>80||en.length>180||desc.length>500||category.length>70||
+     aliases.length>300||/[\r\n]/.test(aliases)||confirm&&!en)return reject("invalid_glossary_term");
   const lock=LockService.getScriptLock();
-  lock.waitLock(15000);
+  if(!lock.tryLock(5000))return reject("busy");
   try{
     const sheet=getSheetByName_("專有名詞庫");
-    const rows=sheet.getDataRange().getDisplayValues();
-    let index=-1;
+    const rows=sheet.getDataRange().getValues(),matches=[];
     for(let i=1;i<rows.length;i++){
-      if(String(rows[i][0]||"").trim()===name){index=i+1;break;}
+      if(String(rows[i][0]||"").trim()===name)matches.push(i+1);
     }
-    let mode="created";
-    if(index>0){
-      const prev=rows[index-1];
-      if(en && String(prev[3]||"").trim() &&
-         String(prev[3]).trim()!==en)
-        return {source:"soulkey-bridge",type:"glossary_saved",
-          ok:false,error:"existing_translation_conflict_requires_review",
-          name:name};
-      mode="existing";
-      if(en && !String(prev[3]||"").trim()){
-        skShareInvalidateTerms_();
-        sheet.getRange(index,4).setValue(en);
-      }
-      if(desc && !String(prev[2]||"").trim())
-        sheet.getRange(index,3).setValue(desc);
+    if(matches.length>1)return reject("duplicate_glossary_term");
+    let index=matches[0],mode="existing";
+    const prev=soulkeyStudioTermRow_(index?rows[index-1]:[]);
+    if(en&&prev.en&&prev.en!==en)return reject("existing_translation_conflict_requires_review");
+    if(aliases&&prev.aliases&&aliases!==prev.aliases||desc&&prev.description&&desc!==prev.description)
+      return reject("existing_metadata_conflict");
+    const note=aliases&&!prev.aliases?(prev.note?prev.note+"\n":"")+"別名："+aliases:prev.note;
+    if(en&&(!prev.en||confirm&&!prev.locked))skNQPreserveLegacyTerms_(rows);
+    if(index){
+      const changes=[];
+      if(en&&!prev.en)changes.push([4,en]);
+      if(desc&&!prev.description)changes.push([3,desc]);
+      if(aliases&&!prev.aliases)changes.push([10,note]);
+      if(confirm&&!prev.locked)changes.push([9,true]);
+      changes.forEach(function(x){
+        sheet.getRange(index,x[0]).setValue(typeof x[1]==="string"?soulkeyNextSheetLiteral_(x[1]):x[1]);
+      });
+      if(changes.length)mode="updated";
     }else{
       const row=new Array(Math.max(sheet.getLastColumn(),21)).fill("");
-      row[0]=name;row[1]=category;row[2]=desc;row[3]=en;
-      row[8]=false;row[9]="SoulKey Studio 中央同步";
-      if(en)skShareInvalidateTerms_();
-      sheet.appendRow(row);
+      row[0]=name;row[1]=category;row[2]=desc;row[3]=en;row[8]=confirm;
+      row[9]=note||(confirm?"由人工英文定稿學習":"SoulKey Studio 中央同步");
+      sheet.appendRow(row.map(function(v){return typeof v==="string"?soulkeyNextSheetLiteral_(v):v;}));
+      index=sheet.getLastRow();mode="created";
     }
-    SpreadsheetApp.flush();
-    return {source:"soulkey-bridge",type:"glossary_saved",
-      ok:true,mode:mode,name:name};
-  }finally{lock.releaseLock();}
+    if(mode!=="existing")SpreadsheetApp.flush();
+    const saved=soulkeyStudioTermRow_(sheet.getRange(index,1,1,10).getDisplayValues()[0]);
+    if(saved.name!==name||en&&saved.en!==en||confirm&&!saved.locked||
+       aliases&&saved.aliases!==aliases||desc&&saved.description!==desc)
+      return reject("glossary_write_unconfirmed");
+    return Object.assign(reply,{ok:true,mode:mode,term:saved});
+  }catch(e){return reject("glossary_write_unconfirmed");}
+  finally{lock.releaseLock();}
 }
 
 // These artifacts are deliberately independent of the publish gate.
@@ -155,7 +165,8 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
   source.segments.forEach(function(seg){validHash[String(seg.id)]=seg.source_hash;});
   let terms=[];
   try{terms=skNQTerms_();}catch(e){
-    Logger.log("[NATIVE-STUDIO] glossary: "+String(e).slice(0,150));
+    return Object.assign(common,{ok:false,can_publish:false,error:"glossary_unavailable",
+      blockers:["中央詞庫暫時無法讀取，請稍後重試"],languages:[]});
   }
   const results=[],blockers=[];
   const recoveryProperties=PropertiesService.getScriptProperties().getProperties();
@@ -202,10 +213,10 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
       if(draft){
         translationDone++;
         report=readJsonFile_(source.folder,"sheets.qa.native."+lang+".json");
-        const revision=soulkeyNextSha_(JSON.stringify({
-          task:source.task,language:lang,draft:draft.draft.segments,
-          english:source.segments,terms:terms}));
-        currentQA=!!(report && report.revision_key===revision);
+        const review=skNQRevision_(source,lang,draft.draft,terms,report);
+        const revision=review.key;
+        currentQA=review.current;
+        item.glossary_pinned=review.pinned;
         item.qa_state=!report?"pending_qa":
           currentQA?String(report.state||"needs_review"):"stale_qa";
         item.qa_revision=currentQA?revision:"";
@@ -387,13 +398,10 @@ function soulkeyStudioManualCorrection_(req){
     if(!source)throw new Error("english_final_missing_or_stale");
     const draft=skNQDraft_(source,lang);
     if(!draft)throw new Error("draft_missing");
-    const terms=skNQTerms_();
-    const revision=soulkeyNextSha_(JSON.stringify({
-      task:source.task,language:lang,draft:draft.draft.segments,
-      english:source.segments,terms:terms}));
     const name="sheets.qa.native."+lang+".json";
     const report=readJsonFile_(source.folder,name);
-    if(!report || report.revision_key!==revision || revision!==expected)
+    const review=skNQRevision_(source,lang,draft.draft,skNQTerms_(),report);
+    if(!review.current||review.key!==expected)
       throw new Error("qa_revision_changed_refresh_before_review");
     const audit=(report.audits||[]).find(function(x){return Number(x.id)===segmentId;});
     if(!audit || !audit.selected_for_ai || (audit.hard_errors||[]).length)
@@ -723,9 +731,7 @@ function soulkeyStudioOverview_(taskId){
         if(draft){
           if(terms===null)terms=skNQTerms_();
           const report=readJsonFile_(source.folder,"sheets.qa.native."+lang+".json");
-          const current=soulkeyNextSha_(JSON.stringify({task:id,language:lang,
-            draft:draft.draft.segments,english:source.segments,terms:terms}));
-          const matched=report&&report.revision_key===current;
+          const matched=skNQRevision_(source,lang,draft.draft,terms,report).current;
           item.qa_state=!report?"pending_qa":matched?String(report.state||"needs_review"):"stale_qa";
           if(matched){
             if(item.qa_state==="approved_risk_based"&&Number(source.period)>=266&&!skNQReportApproved_(source,report))item.qa_state="needs_review";
