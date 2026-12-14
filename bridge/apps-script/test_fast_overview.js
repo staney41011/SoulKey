@@ -27,6 +27,8 @@ const ctx=vm.createContext({
 const audio=fs.readFileSync(__dirname+"/NativeAudio.gs","utf8");
 vm.runInContext(audio.slice(audio.indexOf("function skShareApprovedReview_"),audio.indexOf("function skShareRead_(")),ctx);
 vm.runInContext(src.slice(src.indexOf("function soulkeyStudioOverview_(")),ctx);
+const quality=fs.readFileSync(__dirname+"/NativeQuality.gs","utf8");
+vm.runInContext(quality.slice(quality.indexOf("function skNQFullReview_("),quality.indexOf("function skNQRisks_(")),ctx);
 let v=ctx.soulkeyStudioOverview_(id);assert(v.ok);assert.equal(v.languages.filter(x=>x.share_ready).length,2);assert.equal(loads,0);assert.equal(full,0);
 delete props[key(id,"th")];v=ctx.soulkeyStudioOverview_(id);assert.equal(loads,1);assert.equal(v.source_revision,"rev");assert.equal(v.languages.find(x=>x.lang==="th").audio_state,"pending_delivery_check");assert.equal(v.languages.filter(x=>x.share_ready).length,1);
 index("th");exists=false;v=ctx.soulkeyStudioOverview_(id);assert.equal(v.languages.filter(x=>x.share_ready).length,0);

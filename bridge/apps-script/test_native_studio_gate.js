@@ -48,6 +48,8 @@ const ctx=vm.createContext({
 });
 new vm.Script(src,{filename:"NativeStudio.gs"}).runInContext(ctx);
 assert.equal(ctx.soulkeyStudioCurrentPeriod_().period,261);
+const quality=fs.readFileSync(__dirname+"/NativeQuality.gs","utf8");
+vm.runInContext(quality.slice(quality.indexOf("function skNQFullReview_("),quality.indexOf("function skNQRisks_(")),ctx);
 let v=ctx.soulkeyStudioNativeStatus_("P261-L01");
 assert.equal(v.can_publish,true);
 assert.equal(v.qa_done,1);

@@ -220,10 +220,8 @@ function skAudioPayload_(lesson,lang,terms){
     });
     // Never confuse the risk-based QA with exhaustive semantic approval.
     const report=readJsonFile_(lesson.folder,"sheets.qa.native."+lang+".json");
-    const revision=skAudioHash_(JSON.stringify({
-      task:lesson.task,language:lang,draft:draft.draft.segments,
-      english:lesson.segments,terms:terms}));
-    if(report && report.revision_key===revision &&
+    const revision=skNQRevision_(lesson,lang,draft.draft,terms,report);
+    if(revision.current&&
        report.state==="approved_risk_based"&&
        (Number(lesson.period)<266||skNQReportApproved_(lesson,report))){
       const decisions=report.decisions||{};
@@ -322,9 +320,8 @@ function skShareInvalidate_(id,lang){
   p.setProperty("SOULKEY_SHARE_EPOCH_"+id,String(Date.now())+"-"+Math.random());
   SK_AUDIO_LANGUAGES.forEach(function(code){p.deleteProperty(skShareKey_(id,code));});
 }
-function skShareInvalidateTerms_(){
-  PropertiesService.getScriptProperties().setProperty("SOULKEY_SHARE_TERMS_EPOCH",String(Date.now())+"-"+Math.random());
-}
+// Retain the v154 epoch as a compatibility fence. Glossary writes no longer
+// revoke all lessons. QA, draft and Final changes invalidate their own entries.
 function skShareApprovedReview_(id,lang,review){
   if(lang==="en")return review==="approved_english_final";
   return review==="approved_full_semantic" ||

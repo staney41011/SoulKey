@@ -2,7 +2,7 @@
  * Independent native Gemma4 audit for SoulKey 261+.
  * Uses Script Properties GEMINI_API_KEY; never contacts public /exec.
  * Every segment gets deterministic structural/numeric checks. Gemma reviews
- * all flagged risks plus three reproducible samples per target language.
+ * all segments from P266. Older lessons retain their original sampling rules.
  */
 const SK_NEXT_QA_MODEL="gemma-4-26b-a4b-it";
 const SK_NEXT_QA_GLOSSARY={th:4,es:5,id:6,vi:7,hi:10,ta:11,
@@ -11,8 +11,11 @@ const SK_NEXT_QA_GLOSSARY={th:4,es:5,id:6,vi:7,hi:10,ta:11,
 function skNQTerms_(){
   const tab=SpreadsheetApp.openById(SK_NEXT_SHEET_ID)
     .getSheetByName("專有名詞庫");
-  if(!tab)return [];
-  return tab.getDataRange().getValues().slice(1).map(function(r){
+  if(!tab)throw Error("glossary_unavailable");
+  return skNQParseTerms_(tab.getDataRange().getValues());
+}
+function skNQParseTerms_(values){
+  return values.slice(1).map(function(r){
     const english=String(r[3]||"").trim();
     if(!english)return null;
     const target={};
@@ -20,7 +23,7 @@ function skNQTerms_(){
       target[l]=String(r[SK_NEXT_QA_GLOSSARY[l]]||"").trim();
     });
     return {english:english,target:target,
-      locked:String(r[8]).toLowerCase()==="true"};
+      locked:String(r[8]).toLowerCase()==="true",chinese:String(r[0]||"").trim()};
   }).filter(Boolean);
 }
 function skNQDraft_(lesson,lang){
@@ -41,6 +44,60 @@ function skNQDraft_(lesson,lang){
 // Preserve current and historical deliveries; new terms require full semantic QA.
 function skNQFullReview_(lesson){
   return Number(lesson.period||((String(lesson.task).match(/^P(\d+)-/)||[])[1]))>=266;
+}
+// Legacy QA hashed the entire glossary in physical language order. Preserve
+// that exact representation once, before the first edit after v154. This is
+// only a candidate input: an approved report must still prove the whole hash.
+function skNQLegacyTerms_(terms){
+  return terms.map(function(t){return {english:t.english,target:t.target,locked:t.locked};});
+}
+function skNQPreserveLegacyTerms_(values){
+  const props=PropertiesService.getScriptProperties(),key="SOULKEY_QA_LEGACY_TERMS_V154";
+  if(props.getProperty(key))return;
+  const json=JSON.stringify(skNQLegacyTerms_(skNQParseTerms_(values)));
+  if(Utilities.newBlob(json).getBytes().length>8500)throw Error("legacy_glossary_too_large");
+  props.setProperty(key,json);
+  if(props.getProperty(key)!==json)throw Error("legacy_glossary_unconfirmed");
+}
+function skNQTermHit_(seg,t){
+  return (t.english.length>=3&&String(seg.text||"").toLowerCase().includes(t.english.toLowerCase()))||
+    !!(t.chinese&&String(seg.chinese_reference||"").includes(t.chinese));
+}
+function skNQLaneTerms_(lesson,lang,terms){
+  if(!skNQFullReview_(lesson))return skNQLegacyTerms_(terms);
+  return terms.filter(function(t){
+    return lesson.segments.some(function(seg){return skNQTermHit_(seg,t);});
+  }).map(function(t){
+    return {english:t.english,chinese:t.chinese||"",target:{[lang]:t.target[lang]||""},locked:t.locked};
+  });
+}
+// All consumers (review, Studio, delivery, repair) agree on one revision.
+// Never trust a stored key alone. Hash today's draft, English, aligned Chinese
+// and the exact terms actually reviewed. Only approved, matching material can
+// use the earlier vocabulary. A modified lesson uses today's glossary.
+function skNQRevision_(lesson,lang,draft,terms,report){
+  if(!Array.isArray(terms))throw Error("glossary_unavailable");
+  function digest(list){
+    return soulkeyNextSha_(JSON.stringify({task:lesson.task,language:lang,
+      draft:draft.segments,english:lesson.segments,terms:list}));
+  }
+  const current=skNQLaneTerms_(lesson,lang,terms);
+  const key=digest(current);
+  const sameSource=report&&(!report.task_id||report.task_id===lesson.task)&&
+    (!report.lang||report.lang===lang)&&(!report.source_file_id||report.source_file_id===lesson.source_file_id);
+  const live={key:key,terms:current,current:!!(sameSource&&report.revision_key===key),pinned:false};
+  if(!sameSource||live.current||report.state!=="approved_risk_based"||
+     report.task_id!==lesson.task||report.lang!==lang||!lesson.source_file_id||
+     report.source_file_id!==lesson.source_file_id)return live;
+  let prior=report.glossary_snapshot;
+  if(!Array.isArray(prior)&&!skNQFullReview_(lesson)&&Number(lesson.period)>=263){
+    const raw=PropertiesService.getScriptProperties().getProperty("SOULKEY_QA_LEGACY_TERMS_V154");
+    if(raw)prior=JSON.parse(raw);
+  }
+  if(Array.isArray(prior)&&digest(prior)===report.revision_key){
+    return {key:report.revision_key,terms:prior,current:true,pinned:true};
+  }
+  return live;
 }
 function skNQRisks_(lesson,draft,lang,terms){
   const source={};
@@ -66,10 +123,8 @@ function skNQRisks_(lesson,draft,lang,terms){
       risks.push("source_copied");
     if(enText.length>30&&text.length<enText.length*.10)
       risks.push("possible_omission");
-    const hits=terms.filter(function(t){
-      return t.english.length>=3 && enText.toLowerCase()
-        .indexOf(t.english.toLowerCase())>=0;
-    }).slice(0,8);
+    const relevant=terms.filter(function(t){return skNQTermHit_(en||{},t);});
+    const hits=skNQFullReview_(lesson)?relevant:relevant.slice(0,8);
     if(hits.length)risks.push("course_terminology");
     hits.forEach(function(hit){
       const target=hit.target[lang];
@@ -78,9 +133,13 @@ function skNQRisks_(lesson,draft,lang,terms){
         risks.push("locked_term:"+hit.english);
     });
     return {id:Number(seg.id),hard_errors:hard,risk_flags:risks,
-      glossary:hits.map(function(t){return {term:t.english,
+      glossary:hits.map(function(t){return {term:t.english,chinese:t.chinese||undefined,
         target:t.target[lang],locked:t.locked};}),selected_for_ai:false};
   });
+  if(skNQFullReview_(lesson)){
+    audits.forEach(function(a){a.selected_for_ai=true;});
+    return audits;
+  }
   // Utilities.computeDigest is an Apps Script service call. Hash once per
   // segment, not twice for every sort comparator invocation.
   const ranked=audits.filter(function(a){return !a.hard_errors.length;})
@@ -91,7 +150,7 @@ function skNQRisks_(lesson,draft,lang,terms){
   audits.filter(function(a){return a.risk_flags.length;})
     .forEach(function(a){selected[a.id]=true;});
   ranked.slice(0,3).forEach(function(a){selected[a.id]=true;});
-  audits.forEach(function(a){a.selected_for_ai=skNQFullReview_(lesson)||!!selected[a.id];});
+  audits.forEach(function(a){a.selected_for_ai=!!selected[a.id];});
   return audits;
 }
 function skNQCall_(lang,items,options){
@@ -209,6 +268,20 @@ function skNQCallBatch_(lang,items,options){
   }
   throw new Error("gemma_malformed_result");
 }
+function skNQDecisionApproved_(d,fullReview){
+  if(!d)return false;
+  if(!fullReview)return ["A","B_verified","B_editorial"].includes(d.grade);
+  if(!String(d.review_model||"").trim())return false;
+  const producer=String(d.candidate_model||"").trim(),verifier=String(d.verified_model||"").trim();
+  return d.grade==="A"||(d.grade==="B_verified"&&!!String(d.corrected_text||"").trim()&&
+    (d.human_verified===true||!!(producer&&verifier&&producer!==verifier)));
+}
+function skNQInitialNeeded_(d,fullReview){
+  if(d&&d.grade==="C")return false; // retain repair backoff and attempt limits
+  if(d&&d.grade==="B_pending"&&(!fullReview||
+     (String(d.candidate_model||"").trim()&&String(d.corrected_text||"").trim())))return false;
+  return !skNQDecisionApproved_(d,fullReview);
+}
 function skNQReportApproved_(lesson,report){
   if(!report||report.state!=="approved_risk_based")return false;
   if(!skNQFullReview_(lesson))return true;
@@ -222,18 +295,14 @@ function skNQReportApproved_(lesson,report){
   return lesson.segments.every(function(s){
     const a=map[String(s.id)],d=decisions[String(s.id)]||{};
     return a&&a.selected_for_ai&&Array.isArray(a.hard_errors)&&!a.hard_errors.length&&
-      !!d.review_model&&(d.grade==="A"||(d.grade==="B_verified"&&!!String(d.corrected_text||"").trim()&&
-        (d.human_verified===true||(d.candidate_model&&d.verified_model&&d.candidate_model!==d.verified_model))));
+      skNQDecisionApproved_(d,true);
   });
 }
 function skNQSummary_(audits,decisions,fullReview){
   const selected=audits.filter(function(a){return a.selected_for_ai;});
   const incomplete=selected.filter(function(a){
     const d=decisions[String(a.id)]||{};
-    if(!fullReview)return ["A","B_verified","B_editorial"].indexOf(String(d.grade||""))<0;
-    return !d.review_model||!(d.grade==="A"||(d.grade==="B_verified"&&
-      !!String(d.corrected_text||"").trim()&&(d.human_verified===true||
-      (d.candidate_model&&d.verified_model&&d.candidate_model!==d.verified_model))));
+    return !skNQDecisionApproved_(d,fullReview);
   });
   const hard=audits.filter(function(a){return a.hard_errors.length;});
   const editorial=selected.filter(function(a){
@@ -280,13 +349,11 @@ function skNQRepairLastThree_(task,lang,editorialOverride){
       return {ok:false,reason:"exact_source_not_found"};
     const d=skNQDraft_(lesson,lang);
     if(!d)return {ok:false,reason:"draft_not_found"};
-    const terms=skNQTerms_();
-    const revision=soulkeyNextSha_(JSON.stringify({
-      task:task,language:lang,draft:d.draft.segments,
-      english:lesson.segments,terms:terms}));
     const name="sheets.qa.native."+lang+".json";
     const report=readJsonFile_(lesson.folder,name);
-    if(!report||report.revision_key!==revision)
+    const review=skNQRevision_(lesson,lang,d.draft,skNQTerms_(),report);
+    const terms=review.terms;
+    if(!review.current)
       return {ok:false,reason:"qa_revision_mismatch"};
     const prior=(report.decisions||{})[String(plan.id)]||{};
     if(prior.grade==="B_verified"||prior.grade==="B_editorial")
@@ -472,26 +539,26 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
           continue;
         }
         if(!draft)continue;
-        const audits=skNQRisks_(lesson,draft.draft,lang,terms);
-        const revision=soulkeyNextSha_(JSON.stringify({
-          task:lesson.task,language:lang,draft:draft.draft.segments,
-          english:lesson.segments,terms:terms}));
         const name="sheets.qa.native."+lang+".json";
         let old=readJsonFile_(lesson.folder,name);
-        if(!old||old.revision_key!==revision){
+        const review=skNQRevision_(lesson,lang,draft.draft,terms,old);
+        if(review.current&&old.state==="approved_risk_based"&&skNQReportApproved_(lesson,old))continue;
+        const audits=skNQRisks_(lesson,draft.draft,lang,review.terms);
+        if(!review.current){
           if(typeof skShareInvalidate_==="function")skShareInvalidate_(lesson.task,lang);
-          old={task_id:lesson.task,lang:lang,revision_key:revision,
-            source_file_id:lesson.source_file_id,
-            draft_file_id:draft.id,decisions:{}};
+          old={task_id:lesson.task,lang:lang,revision_key:review.key,
+            source_file_id:lesson.source_file_id,draft_file_id:draft.id,decisions:{}};
         }
+        old.glossary_snapshot=review.terms;
         const decisions=old.decisions||{};
         const now=Date.now();
+        const fullReview=skNQFullReview_(lesson);
         const pending=audits.filter(function(x){
-          return x.selected_for_ai&&!x.hard_errors.length&&
-            !["A","B_verified","B_editorial","C","B_pending"].includes(String((decisions[String(x.id)]||{}).grade||""));
+          return x.selected_for_ai&&!x.hard_errors.length&&skNQInitialNeeded_(decisions[String(x.id)],fullReview);
         });
         const repairs=audits.filter(function(x){
-          return x.selected_for_ai&&!x.hard_errors.length&&skNQRepairEligible_(decisions[String(x.id)],now);
+          const d=decisions[String(x.id)];
+          return x.selected_for_ai&&!x.hard_errors.length&&!skNQInitialNeeded_(d,fullReview)&&skNQRepairEligible_(d,now);
         });
         if(!pending.length&&!repairs.length){
           const summary=skNQSummary_(audits,decisions,skNQFullReview_(lesson));

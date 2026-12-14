@@ -543,7 +543,7 @@
             <p class="eyebrow">EN REVIEW</p>
             <h3>英文定稿</h3>
             <div class="review-task-context" id="en-review-task-context">尚未選擇課程任務</div>
-            <p class="muted">逐段對照中文 Final 與YouTube English CC。人工確認後，專有名詞的英文譯法會同步學習進詞庫。</p>
+            <p class="muted">逐段對照中文 Final 與YouTube English CC。按「確認並學習」才會儲存專有名詞。送出英文定稿不會改動詞庫。</p>
           </div>
           <div class="toolbar-actions">
             <span class="muted" id="en-review-share-state"></span>
@@ -592,7 +592,7 @@
             <div><p class="eyebrow">GLOSSARY</p><h3>一貫道／道場專有名詞庫</h3></div>
             <button class="primary" id="add-term">＋ 新增詞彙</button>
           </div>
-          <p class="muted block-copy">人工確認過的詞會成為高信心詞庫。未來 ASR 提示、AI 校稿與翻譯都共用同一份資料。</p>
+          <p id="central-terms-state" class="muted block-copy" role="status">連線後顯示中央詞庫。</p>
           <div class="term-search"><input id="term-search" placeholder="搜尋詞彙、別名、類別…"></div>
           <div class="term-table-wrap">
             <table>
@@ -930,13 +930,13 @@
 
   <dialog id="term-dialog">
     <form method="dialog" id="term-form">
-      <div class="dialog-head"><h3>新增專有名詞</h3><button value="cancel" class="icon-btn">×</button></div>
-      <label>標準詞<input id="term-name" required placeholder="例如：前賢"></label>
+      <div class="dialog-head"><h3>新增專有名詞</h3><button value="cancel" formnovalidate class="icon-btn">×</button></div>
+      <label>標準詞<input id="term-name" maxlength="80" required placeholder="例如：前賢"></label>
       <label>類別<select id="term-category"><option>宗教術語</option><option>仙佛／聖賢</option><option>道場稱謂</option><option>佛規禮節</option><option>經典／訓文</option><option>台語俗諺</option><option>歷史典故</option><option>其他</option></select></label>
-      <label>English<input id="term-en" placeholder="人工確認後的英文譯法"></label>
-      <label>常見誤辨／別名<input id="term-aliases" placeholder="以逗號分隔"></label>
-      <label>說明<textarea id="term-description" rows="3" placeholder="語境、出處或判斷方式"></textarea></label>
-      <div class="dialog-actions"><button value="cancel" class="ghost">取消</button><button id="save-term" value="default" class="primary">儲存</button></div>
+      <label>English<input id="term-en" maxlength="180" placeholder="人工確認後的英文譯法"></label>
+      <label>常見誤辨／別名<input id="term-aliases" maxlength="300" placeholder="以逗號分隔"></label>
+      <label>說明<textarea id="term-description" maxlength="500" rows="3" placeholder="語境、出處或判斷方式"></textarea></label>
+      <div class="dialog-actions"><button value="cancel" formnovalidate class="ghost">取消</button><button id="save-term" value="default" class="primary">儲存</button></div>
     </form>
   </dialog>
 
@@ -944,6 +944,6 @@
   <script src="./tts-share-message.js?v=20261213-verified-share"></script>
   <script src="./language-delivery.js?v=20261020-review-preview-v2"></script>
   <script src="./native-pipeline.js?v=20261212-full-qa"></script>
-  <script src="./app-20260923-48.js?v=20261213-verified-delivery"></script>
+  <script src="./app-20260923-48.js?v=20261214-central-terms"></script>
 </body>
 </html>

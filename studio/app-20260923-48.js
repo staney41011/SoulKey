@@ -166,7 +166,15 @@ try{localStorage.removeItem(STORE.tasks);}catch(_){}
 let tasks = []; // Never expose or edit browser-only lessons before central authentication.
 // Local browser drafts cannot launch cloud workers until centrally confirmed.
 let confirmedRemoteTaskIds = new Set();
-let terms = load(STORE.terms, seedTerms);
+// Do not promote cached entries to the official list. Leave pre-upgrade
+// unsynced notes intact and visible for explicit submission only.
+const previousTerms=load(STORE.terms,[]);
+const oldTermNotes=Array.isArray(previousTerms)?previousTerms.filter(t=>t&&t.name&&
+  /^(?:term-|learned-)/.test(String(t.id||""))):[];
+let terms=[];
+let centralTermsLoaded=false;
+const pendingTerms=new Map();
+let glossarySeq=0;
 const LANGUAGE_DEFAULT_AUDIO_CODES = Object.freeze(["en","es","id","km","vi","th"]);
 const LANGUAGE_DISPLAY_ORDER = Object.freeze(["en","es","id","km","vi","th",
   "ja","ko","ta","hi","bn","ne","lo","my","it","pt"]);
@@ -245,7 +253,7 @@ const ttsShareRequestIds = {};
 let scheduleDraftPeriod = null;
 let scheduleDraftOrder = [];
 
-if(!localStorage.getItem(STORE.terms)) save(STORE.terms, terms);
+
 
 const titles = {
   dashboard:"任務總覽",
@@ -310,7 +318,7 @@ function syncStudioNow(){
     return false;
   }
 
-  bridgeAuthenticated=false;
+  bridgeAuthenticated=false;clearCentralTerms();
   confirmedRemoteTaskIds=new Set();
   sessionStorage.setItem(BRIDGE_SESSION_KEY,key);
   setDashboardBridgeState("正在驗證控制中心，再讀取正式課程…","working");
@@ -1196,7 +1204,7 @@ function renderTasks(){
   }
 
   document.getElementById("stat-tasks").textContent=tasks.length;
-  document.getElementById("stat-terms").textContent=terms.length;
+  document.getElementById("stat-terms").textContent=centralTermsLoaded?terms.length:"—";
   renderYoutubeAudioTasks();
   renderScheduleManager();
 }
@@ -3198,69 +3206,116 @@ document.getElementById("task-form").addEventListener("submit",async e=>{
 
 function renderTerms(filter=""){
   const q=filter.trim().toLowerCase();
-  const rows=terms.filter(t=>
+  const local=oldTermNotes.filter(t=>!terms.some(x=>x.name===t.name&&x.en===t.en))
+    .map(t=>({...t,status:"舊裝置紀錄・未確認",local:true}));
+  const rows=terms.concat(local).filter(t=>
     !q||[t.name,t.category,t.en,t.aliases,t.description].join(" ").toLowerCase().includes(q)
   );
-
+  const info=document.getElementById("central-terms-state");
+  if(info)info.textContent=!bridgeAuthenticated?"尚未連線，無法確認中央詞庫。":
+    !centralTermsLoaded?"正在讀取中央詞庫…":
+    "中央詞庫共 "+terms.length+" 筆。已交付的文稿保留驗收時的詞庫版本。";
   document.getElementById("term-body").innerHTML=rows.map(t=>
     '<tr>'+
       '<td><b>'+escapeHtml(t.name)+'</b></td>'+
-      '<td>'+escapeHtml(t.category)+'</td>'+
+      '<td>'+escapeHtml(t.category||"")+'</td>'+
       '<td>'+escapeHtml(t.en||"—")+'</td>'+
       '<td>'+escapeHtml(t.aliases||"—")+'</td>'+
-      '<td><span class="badge">'+escapeHtml(t.status||"正式詞庫")+'</span></td>'+
-      '<td><button class="mini term" data-delete-term="'+escapeHtml(t.id)+'">刪除</button></td>'+
+      '<td><span class="badge">'+escapeHtml(t.status)+'</span></td>'+
+      '<td>'+(t.local?'<button type="button" class="mini" data-open-term="'+escapeHtml(t.id)+'">核對</button>':"")+'</td>'+
     '</tr>'
   ).join("");
-
-  document.querySelectorAll("[data-delete-term]").forEach(b=>b.addEventListener("click",()=>{
-    if(!confirm("只從目前裝置移除這筆詞彙；中央詞庫不會刪除。確定嗎？")) return;
-    terms=terms.filter(t=>t.id!==b.dataset.deleteTerm);
-    save(STORE.terms,terms);
-    renderTerms(document.getElementById("term-search").value);
-    renderTasks();
-  }));
+  document.querySelectorAll("[data-open-term]").forEach(b=>b.onclick=()=>{
+    const t=oldTermNotes.find(x=>x.id===b.dataset.openTerm);
+    if(t)openTermDialog(t);
+  });
 }
-
+function displayCentralTerm(t){
+  return {...t,aliases:t.aliases||seedTerms.find(x=>x.name===t.name)?.aliases||"",
+    status:t.locked&&t.en?"中央已鎖定":t.en?"中央詞庫":"待確認英文"};
+}
+function clearCentralTerms(){
+  glossarySeq++;
+  pendingTerms.forEach(p=>{
+    window.clearTimeout(p.timer);
+    p.button.disabled=false;
+    p.button.textContent=p.label;
+  });
+  pendingTerms.clear();
+  terms=[];
+  centralTermsLoaded=false;
+  document.getElementById("stat-terms").textContent="—";
+  renderTerms(document.getElementById("term-search").value);
+}
+function saveCentralTerm(fields,button,onSuccess){
+  const name=String(fields.name||"").trim();
+  if(!bridgeAuthenticated||!name){
+    alert(name?"請先連線控制中心，詞庫尚未更新。":"請輸入標準詞。");
+    return false;
+  }
+  if(pendingTerms.has(name)){alert("這個詞正在等待中央確認。");return false;}
+  const id="term-"+Date.now()+"-"+(++glossarySeq);
+  const pending={id,name,button,fields,onSuccess,label:button.textContent};
+  pendingTerms.set(name,pending);
+  button.disabled=true;
+  button.textContent="等待中央確認…";
+  pending.timer=window.setTimeout(()=>finishCentralTerm({name,request_id:id,ok:false,error:"timeout"}),60000);
+  try{
+    if(submitBridgePost({action:"glossary_upsert",...fields,name,request_id:id}))return true;
+  }catch(_){}
+  finishCentralTerm({name,request_id:id,ok:false,error:"offline"});
+  return false;
+}
+function finishCentralTerm(data){
+  const pending=pendingTerms.get(data.name);
+  if(!pending||pending.id!==data.request_id)return;
+  pendingTerms.delete(data.name);
+  window.clearTimeout(pending.timer);
+  const {button,fields,onSuccess,label}=pending;
+  button.disabled=false;button.textContent=label;
+  const t=data.term;
+  if(!data.ok||!t||t.name!==pending.name||fields.en&&fields.en!==t.en||
+     fields.confirm_english&&t.locked!==true){
+    const reasons={existing_translation_conflict_requires_review:"中央已有不同的英文譯法，已保留原值。請先核對詞庫。",
+      existing_metadata_conflict:"說明或別名與中央記錄不同，已保留原值。",
+      duplicate_glossary_term:"中央有同名詞彙，請先核對重複紀錄。",
+      busy:"中央正在處理其他工作，請稍後再試。",invalid_glossary_term:"請檢查詞彙與欄位長度。",
+      offline:"尚未連線，未送出詞彙。"};
+    alert(reasons[data.error]||"尚未收到中央確認，請先重新讀取詞庫核對。");
+    return;
+  }
+  glossarySeq++;
+  terms=terms.filter(x=>x.name!==t.name).concat(displayCentralTerm(t));
+  renderTerms(document.getElementById("term-search").value);
+  document.getElementById("stat-terms").textContent=centralTermsLoaded?terms.length:"—";
+  onSuccess(t);
+  if(!centralTermsLoaded)jsonpBridgeRequest({action:"glossary_list"});
+}
 document.getElementById("term-search").addEventListener(
   "input",e=>renderTerms(e.target.value)
 );
-
 const dlg=document.getElementById("term-dialog");
-document.getElementById("add-term").addEventListener("click",()=>dlg.showModal());
-
-document.getElementById("save-term").addEventListener("click",e=>{
-  const form=document.getElementById("term-form");
-  if(!form.reportValidity()){
-    e.preventDefault();
-    return;
+function openTermDialog(t={}){
+  if(!bridgeAuthenticated){alert("請先連線中央詞庫。");return;}
+  document.getElementById("term-form").reset();
+  for(const name of ["name","category","en","aliases","description"]){
+    if(t[name])document.getElementById("term-"+name).value=t[name];
   }
-
-  const t={
-    id:"term-"+Date.now(),
-    name:document.getElementById("term-name").value.trim(),
-    category:document.getElementById("term-category").value,
-    en:document.getElementById("term-en").value.trim(),
-    aliases:document.getElementById("term-aliases").value.trim(),
-    description:document.getElementById("term-description").value.trim(),
-    status:"正式詞庫"
-  };
-
-  t.status="等待中央同步";
-  terms.push(t);
-  save(STORE.terms,terms);
-  const termSent=submitBridgePost({
-    action:"glossary_upsert",name:t.name,en:t.en,
-    category:t.category,description:t.description
+  dlg.showModal();
+}
+document.getElementById("add-term").addEventListener("click",()=>openTermDialog());
+document.getElementById("term-form").addEventListener("submit",e=>{
+  if(e.submitter?.value==="cancel")return;
+  e.preventDefault();
+  const value=name=>document.getElementById("term-"+name).value.trim();
+  const fields={name:value("name"),category:value("category"),en:value("en"),
+    aliases:value("aliases"),description:value("description")};
+  saveCentralTerm(fields,document.getElementById("save-term"),()=>{
+    if(dlg.open&&Object.keys(fields).every(k=>fields[k]===value(k))){
+      dlg.close();
+      document.getElementById("term-form").reset();
+    }
   });
-  if(!termSent){
-    t.status="僅本機・未同步";
-    save(STORE.terms,terms);
-    alert("中央詞庫目前未連線，本詞彙僅儲存在此裝置，不能視為 Gemma 4 已採用。");
-  }
-  renderTerms();
-  renderTasks();
-  form.reset();
 });
 
 const demoSegments=[
@@ -4511,7 +4566,7 @@ function renderEnglishReview(items){
   termBox.innerHTML=pairs.map(pair=>{
     const existing=terms.find(t=>t.name===pair.zh);
     const current=existing && existing.en ? existing.en : "";
-    const learned=current && current===pair.en;
+    const learned=!!(existing?.locked && current && current===pair.en);
     return '<article class="term-learning-card '+(learned?"learned":"")+'">'+
       '<div><b>'+escapeHtml(pair.zh)+'</b><span>AI / 目前英文譯法</span></div>'+
       '<input value="'+escapeHtml(pair.en)+'" data-term-en-input="'+escapeHtml(pair.zh)+'">'+
@@ -4571,37 +4626,25 @@ function renderEnglishReview(items){
   });
 
   document.querySelectorAll("[data-learn-term]").forEach(btn=>{
+    const card=btn.closest(".term-learning-card");
+    const input=card.querySelector("[data-term-en-input]");
+    const zh=btn.dataset.learnTerm;
+    input.addEventListener("input",()=>{
+      card.classList.remove("learned");
+      if(!btn.disabled)btn.textContent="確認並學習";
+    });
     btn.addEventListener("click",()=>{
-      const zh=btn.dataset.learnTerm;
-      const input=document.querySelector('[data-term-en-input="'+CSS.escape(zh)+'"]');
-      const en=String(input?.value||"").trim();
-      if(!en){
-        alert("請先輸入英文譯法。");
-        return;
-      }
-
-      let term=terms.find(t=>t.name===zh);
-      if(!term){
-        term={
-          id:"learned-"+Date.now(),
-          name:zh,
-          category:"宗教術語",
-          aliases:"",
-          description:"由英文人工定稿同步學習",
-          en:"",
-          status:"正式詞庫"
-        };
-        terms.push(term);
-      }
-
-      term.en=en;
-      term.status="英文已確認";
-      save(STORE.terms,terms);
-      renderTerms(document.getElementById("term-search").value);
-      renderTasks();
-      btn.textContent="已學習";
-      btn.className="ghost";
-      btn.closest(".term-learning-card")?.classList.add("learned");
+      const en=input.value.trim(),owner=String(selectedTaskId||"");
+      if(!en){alert("請先輸入英文譯法。");return;}
+      if(!owner||englishReviewOwner!==owner){alert("請重新載入這堂課的英文稿。");return;}
+      saveCentralTerm({name:zh,en,confirm_english:true},btn,()=>{
+        if(!btn.isConnected||String(selectedTaskId)!==owner||englishReviewOwner!==owner)return;
+        if(input.value.trim()!==en){btn.textContent="確認並學習";return;}
+        btn.textContent="已學習";
+        btn.className="ghost";
+        card.classList.add("learned");
+        card.querySelector("small").textContent="中央已確認「"+en+"」";
+      });
     });
   });
 }
@@ -4727,12 +4770,8 @@ document.getElementById("finalize-en")?.addEventListener("click",()=>{
     task_id:task.id,
     kind:"en",
     segments_json:JSON.stringify(segments),
-    terms_json:JSON.stringify(
-      [...document.querySelectorAll("[data-term-en-input]")].map(input=>({
-        zh:String(input.dataset.termEnInput||"").trim(),
-        en:String(input.value||"").trim()
-      })).filter(x=>x.zh&&x.en)
-    )
+    // Only the explicit learning button changes central terminology.
+    terms_json:"[]"
   });
 
   if(!sent){
@@ -4843,7 +4882,7 @@ function bridgeClientRequest(fields){
 function bridgeSyncRequestFailed(action,reason){
   if(action==="status_health" || action==="tasks_get" || action==="native_pipeline_get" || action==="native_overview_get" || action==="native_recovery_receipt"){
     window.SoulKeyNativeUI?.connectionFailed();
-    bridgeAuthenticated=false;
+    bridgeAuthenticated=false;clearCentralTerms();
     const humanReason=String(reason||"無法取得控制中心回應");
     setDashboardBridgeState(
       "無法同步控制中心："+humanReason+
@@ -4876,6 +4915,7 @@ function jsonpBridgeRequest(fields){
   const action=String(fields.action||"");
   const shareTask=action==="tts_share_links"?String(fields.task_id||""):"";
   if(shareTask)ttsShareRequestIds[shareTask]=callbackName;
+  const termVersion=action==="glossary_list"?glossarySeq:0;
   const timeoutMs=action==="status_health"?20000:
     action==="tasks_get"?45000:
       action==="native_overview_get"?45000:
@@ -4899,6 +4939,10 @@ function jsonpBridgeRequest(fields){
 
   window[callbackName]=(data)=>{
     if(!cleanup()) return;
+    if(action==="glossary_list"&&termVersion!==glossarySeq){
+      if(bridgeAuthenticated&&!pendingTerms.size)jsonpBridgeRequest({action:"glossary_list"});
+      return;
+    }
     if(shareTask && (data?.type!=="tts_share_links" || String(data.task_id||"")!==shareTask)){
       ttsShareLinksFailed(shareTask,"回傳的課程不一致");
       return;
@@ -4918,6 +4962,10 @@ function jsonpBridgeRequest(fields){
       syncText.textContent="Apps Script 連線失敗："+reason;
     }
     bridgeSyncRequestFailed(action,reason);
+    if(action==="glossary_list"){
+      const info=document.getElementById("central-terms-state");
+      if(info)info.textContent="詞庫讀取失敗，請重新連線核對。";
+    }
     if(action==="course_files") courseFilesLoadFailed(String(fields.task_id||""),reason);
     if(action==="tts_share_links") ttsShareLinksFailed(String(fields.task_id||""),reason);
   };
@@ -5124,7 +5172,7 @@ window.addEventListener("message",event=>{
 
   if(data.type==="bridge_error"){
     if(data.error==="unauthorized"){
-      bridgeAuthenticated=false;
+      bridgeAuthenticated=false;clearCentralTerms();
       bridgeDriveSourceEditor=false;
       bridgeCcSourceEditor=false;
       resetCcSourceEditor();
@@ -5157,28 +5205,12 @@ window.addEventListener("message",event=>{
     }
   }
 
-  if(data.type==="glossary_saved"){
-    const entry=terms.find(x=>x.name===data.name);
-    if(entry){
-      entry.status=data.ok?"中央已同步":"同步失敗："+String(data.error||"未知錯誤");
-      save(STORE.terms,terms);
-      renderTerms();
-    }
-    if(!data.ok)alert("專有名詞未能同步中央："+String(data.error||"未知錯誤"));
-  }
-  if(data.type==="glossary_list" && data.ok){
-    const cloud=(data.terms||[]).map((t,i)=>({
-      id:"cloud-"+i,name:t.name,category:t.category,en:t.en,
-      description:t.description,aliases:t.note||"",
-      status:t.locked?"中央已鎖定":"中央詞庫"
-    }));
-    const existing=new Set(cloud.map(t=>t.name));
-    const extra=terms.filter(t=>!existing.has(t.name)).map(t=>({
-      ...t,status:"僅本機・待中央同步"
-    }));
-    terms=[...cloud,...extra];
-    save(STORE.terms,terms);
-    renderTerms();
+  if(data.type==="glossary_saved")finishCentralTerm(data);
+  if(data.type==="glossary_list" && data.ok && bridgeAuthenticated && Array.isArray(data.terms)){
+    terms=data.terms.map(displayCentralTerm);
+    centralTermsLoaded=true;
+    renderTerms(document.getElementById("term-search").value);
+    document.getElementById("stat-terms").textContent=terms.length;
   }
   if(data.type==="tasks_saved"){
     if(data.ok){
