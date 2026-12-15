@@ -40,6 +40,14 @@ def measure_verified_speech(task_id,wav,receipt):
     duration,digest=validate_input(task_id,wav)
     if receipt.get("task_id")!=task_id or receipt.get("source_sha256")!=digest:
         raise RuntimeError("vad_source_receipt_mismatch")
+    return measure_saved_speech(task_id,digest,duration)
+
+def measure_saved_speech(task_id,digest,duration):
+    import modal
+    from modal_auth import configure
+    if not valid_task_id(task_id) or not re.fullmatch(r"[a-f0-9]{64}",str(digest)):
+        raise RuntimeError("vad_source_receipt_mismatch")
+    configure()
     check_budget(modal)
     proof=modal.Function.from_name(APP,"measure_staged_speech").remote(task_id,digest)
     if (not isinstance(proof,dict) or proof.get("task_id")!=task_id or proof.get("source_sha256")!=digest

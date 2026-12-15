@@ -410,6 +410,8 @@ def main():
         from manual_zh_handoff import manual_only
         skip_zh_ai_polish = manual_only(args.task_id,args.stage,
                                         os.getenv("SOULKEY_ZH_AI_POLISH_ENABLED","false"))
+        if args.stage=="zh":
+            print("[ZH POLICY] AI polish "+("disabled; manual review" if skip_zh_ai_polish else "enabled"),flush=True)
         if zh_api_only and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "zh"):
             raise RuntimeError("中央中文任務識別不符，停止執行")
         google_token = str(runtime.get("google_access_token") or "").strip()
@@ -819,6 +821,14 @@ def main():
                 from google_io import build_google_services,read_values
                 from lesson_paths import resolve_lesson_folders
                 from manual_zh_handoff import prepare_manual_review
+                from modal_client import measure_saved_speech,REV
+                from modal_source_adapter import modal_enabled
+                def handoff_vad(raw,task_id):
+                    q=raw.get("quality") or {}
+                    if (raw.get("task_id")!=task_id or raw.get("transcript_source")!="modal_taiwan_breeze"
+                            or q.get("model_revision")!=REV):
+                        raise RuntimeError("manual_handoff_requires_verified_modal_source")
+                    return measure_saved_speech(task_id,q.get("source_sha256"),float(q.get("duration_seconds",0)))
                 def authorize_manual_handoff():
                     fresh=fetch_runtime(args.bridge_url,args.runtime_nonce)
                     if fresh.get("task_id")!=args.task_id or fresh.get("stage")!="zh" or not fresh.get("google_access_token"):
@@ -835,7 +845,8 @@ def main():
                 folders=resolve_lesson_folders(drive,sheets,int(row[1]),str(row[2]))
                 with TemporaryDirectory(prefix="soulkey-manual-zh-") as temp:
                     draft,created=prepare_manual_review(drive,folders["transcript"],args.task_id,
-                                                       temp,authorize_manual_handoff)
+                                                       temp,authorize_manual_handoff,
+                                                       vad_provider=handoff_vad if modal_enabled(args.task_id) else None)
                 verify_zh_review_outputs()
                 print("[ZH MANUAL HANDOFF] "+str(len(draft["segments"]))+
                       " segments; AI polish bypassed; draft_created="+str(created),flush=True)

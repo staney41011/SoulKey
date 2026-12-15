@@ -32,7 +32,11 @@ class ManualHandoff(unittest.TestCase):
     def test_scope_and_restore(self):
         self.assertTrue(manual_only("P265-L01","zh"))
         self.assertFalse(manual_only("P265-L01","zh","true"))
-        self.assertFalse(manual_only("P264-L01","zh"))
+        self.assertTrue(manual_only("P264-L01","zh"))
+        for task in ("P266-L03","P266-L04","P267-L01","P999-L04"):
+            self.assertTrue(manual_only(task,"zh","false"))
+            self.assertFalse(manual_only(task,"zh","true"))
+        self.assertFalse(manual_only("invalid","zh"))
         self.assertFalse(manual_only("P265-L01","en"))
     def test_raw_not_claimed_polished_or_final(self):
         raw=source()
@@ -41,6 +45,22 @@ class ManualHandoff(unittest.TestCase):
         self.assertEqual(draft["ai_polish_status"],"skipped")
         self.assertEqual(draft["review_status"],"pending_human_review")
         self.assertEqual(draft["engine"],"none")
+    def test_vad_handoff_without_legacy_coverage(self):
+        from speech_coverage import METHOD
+        raw=source()
+        raw["task_id"]="P266-L04"
+        raw["quality"]["vad_method"]=METHOD
+        raw["segments"]=[{"id":i,"start":a,"end":b,"text":"原始講課內容保留逐字稿文字"+str(i)*10}
+                         for i,(a,b) in enumerate([(0,20),(40,60),(80,100)])]
+        proof={"task_id":raw["task_id"],"source_sha256":raw["quality"]["source_sha256"],
+               "method":METHOD,"sample_rate":16000,"sample_count":120*16000,
+               "intervals":[[a*16000,b*16000] for a,b in [(0,20),(40,60),(80,100)]]}
+        with self.assertRaisesRegex(RuntimeError,"vad_evidence_required"):
+            build_manual_draft(raw,raw["task_id"])
+        self.assertEqual(build_manual_draft(raw,raw["task_id"],proof)["segments"],raw["segments"])
+        proof["source_sha256"]="b"*64
+        with self.assertRaisesRegex(RuntimeError,"vad_source_mismatch"):
+            build_manual_draft(raw,raw["task_id"],proof)
     def test_invalid_source_fails(self):
         for mutator in (lambda x:x["segments"][0].update(end=0),
                         lambda x:x["segments"][1].update(id=0),

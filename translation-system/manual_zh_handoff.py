@@ -1,17 +1,18 @@
-"""Temporary P265 no-AI handoff; preserve original and approved artifacts."""
+"""Policy-controlled no-AI handoff; preserve original and approved artifacts."""
 import hashlib
 import json
 from pathlib import Path
 from zh_source_quality import validate_coverage
+from modal_client import valid_task_id
 
 def manual_only(task_id, stage, enabled="false"):
-    return stage=="zh" and task_id in {"P265-L01","P265-L02","P265-L03","P265-L04"} and str(enabled).lower()!="true"
+    return stage=="zh" and valid_task_id(task_id) and str(enabled).strip().lower()!="true"
 
 def source_fingerprint(rows):
     canonical=[{"id":int(x["id"]),"start":float(x["start"]),"end":float(x["end"]),"text":x["text"]} for x in rows]
     return hashlib.sha256(json.dumps(canonical,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode("utf8")).hexdigest()
 
-def build_manual_draft(payload,task_id):
+def build_manual_draft(payload,task_id,speech_evidence=None):
     if payload.get("task_id")!=task_id or payload.get("transcript_source")!="modal_taiwan_breeze":
         raise RuntimeError("manual_handoff_requires_verified_modal_source")
     quality=payload.get("quality") or {}
@@ -26,14 +27,20 @@ def build_manual_draft(payload,task_id):
             raise RuntimeError("manual_handoff_invalid_source_id_or_text")
         if i and float(row["start"])<float(rows[i-1]["start"]):
             raise RuntimeError("manual_handoff_nonmonotonic_source")
-    validate_coverage(rows,quality.get("duration_seconds",0))
+    if speech_evidence is not None:
+        if (speech_evidence.get("task_id")!=task_id or
+                speech_evidence.get("source_sha256")!=quality["source_sha256"]):
+            raise RuntimeError("manual_handoff_vad_source_mismatch")
+    if quality.get("vad_method") and speech_evidence is None:
+        raise RuntimeError("manual_handoff_vad_evidence_required")
+    validate_coverage(rows,quality.get("duration_seconds",0),speech_evidence)
     draft=[{"id":x["id"],"start":float(x["start"]),"end":float(x["end"]),"text":x["text"]} for x in rows]
     return {"engine":"none","model":None,"ai_polish_status":"skipped",
             "review_status":"pending_human_review","source":"segments.json",
             "source_sha256":source_fingerprint(draft),"changed_count":0,
             "term_candidates":[],"segments":draft}
 
-def prepare_manual_review(drive,folder,task_id,work,authorize):
+def prepare_manual_review(drive,folder,task_id,work,authorize,vad_provider=None):
     from source_revision import _read_json
     from google_io import find_file
     from authorized_audio_asr import create_once
@@ -42,7 +49,8 @@ def prepare_manual_review(drive,folder,task_id,work,authorize):
     raw=_read_json(drive,folder,"segments.json",work)
     if not isinstance(raw,dict):
         raise RuntimeError("manual_handoff_source_missing")
-    draft=build_manual_draft(raw,task_id)
+    speech_evidence=vad_provider(raw,task_id) if vad_provider else None
+    draft=build_manual_draft(raw,task_id,speech_evidence)
     existing=_read_json(drive,folder,"polish_report.json",work)
     if existing is not None:
         if not isinstance(existing,dict) or existing.get("source_sha256")!=draft["source_sha256"]:
