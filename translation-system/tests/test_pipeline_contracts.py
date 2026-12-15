@@ -748,9 +748,10 @@ class PipelineContracts(unittest.TestCase):
     def test_studio_long_running_kaggle_is_not_false_upstream_change(self):
         app = read("studio/app-20260923-48.js")
         self.assertIn('copy.status="delayed"', app)
-        self.assertIn('delayed:"長時間未回報，先查Kaggle"', app)
+        self.assertIn('delayed:"長時間未回報，需核對雲端工作狀態"', app)
         self.assertNotIn('copy.status="stale"', app)
-        self.assertIn('remoteActive.status!=="delayed"', app)
+        self.assertIn('remoteStageDisplay(remoteActive)', app)
+        self.assertNotIn('remoteActive.progress+"%"', app)
         self.assertIn('if(remote.status==="delayed") return "running"', app)
 
     def test_optional_review_cache_publication_cannot_erase_gemini_polish(self):
