@@ -35,6 +35,19 @@ def check_budget(modal):
     if s.billed_cost>Decimal("0") or s.metered_cost>Decimal("10"):
         raise RuntimeError("modal_budget_guard_stop")
 
+def measure_verified_speech(task_id,wav,receipt):
+    import modal
+    duration,digest=validate_input(task_id,wav)
+    if receipt.get("task_id")!=task_id or receipt.get("source_sha256")!=digest:
+        raise RuntimeError("vad_source_receipt_mismatch")
+    check_budget(modal)
+    proof=modal.Function.from_name(APP,"measure_staged_speech").remote(task_id,digest)
+    if (not isinstance(proof,dict) or proof.get("task_id")!=task_id or proof.get("source_sha256")!=digest
+            or proof.get("sample_rate")!=16000 or type(proof.get("sample_count")) is not int
+            or abs(proof["sample_count"]/16000-duration)>.01):
+        raise RuntimeError("vad_source_receipt_mismatch")
+    return proof
+
 def stage_and_transcribe(task_id,wav,glossary,output_dir,profile="primary"):
     if profile not in ("primary","independent-v1"):
         raise ValueError("invalid_asr_profile")

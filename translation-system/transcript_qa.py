@@ -7,7 +7,7 @@ from zh_source_quality import validate_coverage
 QA_VERSION = "asr-qa-v1"
 MAX_NEIGHBOR_GAP = 1.5
 
-def prepare_asr_segments(raw_rows, duration):
+def prepare_asr_segments(raw_rows, duration, speech_evidence=None):
     """Preserve text order and use only existing timestamp anchors.
 
     Zero-length/inverted tiny fragments may join a neighboring cue. Empty
@@ -86,13 +86,15 @@ def prepare_asr_segments(raw_rows, duration):
         raise RuntimeError("repair_text_preservation_failed")
     if any(rows[i]["start"]<rows[i-1]["start"] for i in range(1,len(rows))):
         raise RuntimeError("nonmonotonic_transcript_timestamp")
-    quality=validate_coverage(rows,duration)
+    quality=validate_coverage(rows,duration,speech_evidence)
     quality["qa"]={
         "version":QA_VERSION,"raw_segments":len(raw_rows),"accepted_segments":len(rows),
         "raw_segments_sha256":raw_digest,"repairs":repairs,"text_preserved":True,
         "audio_timeline_coverage":round(quality["covered_seconds"]/duration,6),
-        "speech_coverage":None,"speech_coverage_status":"not_measured_no_vad_evidence",
-        "approval":"structural_and_audio_timeline_checks_only"
+        "speech_coverage":quality.get("speech_coverage"),
+        "speech_coverage_with_tolerance":quality.get("speech_coverage_with_tolerance"),
+        "speech_coverage_status":"measured_vad" if speech_evidence is not None else "not_measured_no_vad_evidence",
+        "approval":"structural_and_vad_checks_only" if speech_evidence is not None else "structural_and_audio_timeline_checks_only"
     }
     result=[{"id":i,"start":x["start"],"end":x["end"],"text":x["text"]} for i,x in enumerate(rows)]
     return result,quality

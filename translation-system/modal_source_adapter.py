@@ -10,7 +10,7 @@ import wave
 from pathlib import Path
 
 from authorized_audio_asr import acquire
-from modal_client import stage_and_transcribe, REV, valid_task_id
+from modal_client import stage_and_transcribe, measure_verified_speech, REV, valid_task_id
 from source_revision import video_id
 from transcript_qa import prepare_asr_segments
 
@@ -70,9 +70,12 @@ def transcribe_verified(drive, folders, task, duration, glossary):
         if receipt["task_id"]!=task["task_id"] or abs(receipt["duration"]-actual)>1:
             raise RuntimeError("modal_source_receipt_mismatch")
         data=json.loads((work/"result/segments.json").read_text(encoding="utf-8"))
+        speech_evidence=measure_verified_speech(task["task_id"],wav,receipt)
+        # The verified WAV, not rounded video metadata, defines the timeline.
+        duration=actual
         profile="primary"
         try:
-            rows,quality=prepare_asr_segments(data.get("segments") or [],duration)
+            rows,quality=prepare_asr_segments(data.get("segments") or [],duration,speech_evidence)
         except RuntimeError as exc:
             if str(exc)!="transcript_coverage_or_repetition_failed":
                 raise
@@ -85,7 +88,7 @@ def transcribe_verified(drive, folders, task, duration, glossary):
                     or abs(retry["duration"]-actual)>1):
                 raise RuntimeError("modal_recovery_receipt_mismatch")
             data=json.loads((work/"recovery/segments.json").read_text(encoding="utf-8"))
-            rows,quality=prepare_asr_segments(data.get("segments") or [],duration)
+            rows,quality=prepare_asr_segments(data.get("segments") or [],duration,speech_evidence)
         print("[TRANSCRIPT QA] "+json.dumps(quality["qa"],ensure_ascii=False),flush=True)
         quality.update(source_sha256=receipt["source_sha256"],
                        model_revision=REV,source_type=kind,video_id=ident,asr_profile=profile)
