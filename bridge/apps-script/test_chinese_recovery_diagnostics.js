@@ -6,7 +6,7 @@ const code=s.slice(start);
 const id="P265-L04",url="https://youtu.be/dOz0wc1Ej6g";
 let rows=[[],[id,"265","第4堂","",url,"","","錯誤","",""]],period=[[],["P265","第265期","","","","folder123456789"]],props={GITHUB_TOKEN:"test"},draft=false,missing=false,dispatched=0,receipts=0,receiptError=false,dispatchError=false;
 const folder={getFoldersByName(name){let used=false;return{hasNext(){return !used&&!missing},next(){used=true;return folder}}}};
-let latestStatus="error";
+let latestStatus="error",raw=null,reviewExists=false;
 const ctx=vm.createContext({readLatestStatuses_:ids=>Object.fromEntries(ids.map(id=>[id,{stages:{zh:{status:latestStatus}}}])),TASK_SHEET_NAME:"task",PERIOD_SHEET_NAME:"period",
  getSheetByName_:n=>({getDataRange:()=>({getDisplayValues:()=>n==="task"?rows:period})}),
  PropertiesService:{getScriptProperties:()=>({getProperties:()=>props,getProperty:k=>props[k]||null,deleteProperty:k=>delete props[k]})},
@@ -15,7 +15,8 @@ const ctx=vm.createContext({readLatestStatuses_:ids=>Object.fromEntries(ids.map(
  UrlFetchApp:{fetch:()=>({getResponseCode:()=>200,getContentText:()=>JSON.stringify({workflow_runs:[{id:48350092788,status:"completed"}]})})},
  dispatchLeaseKey_:()=>"lease",
  DriveApp:{getFolderById:()=>folder},
- cachedFileId_:()=>draft?"exists":null,
+ cachedFileId_:(f,n)=>draft||(raw&&n==="segments.json")||(reviewExists&&n==="zh-TW.review.manifest.json")?"exists":null,
+ readJsonFile_:()=>raw,
  dispatchWorkflowIdempotently_:()=>{dispatched++;if(dispatchError)throw new Error("timeout");return{ok:true,workflow_run_id:123,nonce:"nonce"}},
  appendExecutionStatus_:()=>{if(receiptError)throw new Error("permission denied");receipts++}
 });
@@ -67,4 +68,20 @@ assert.equal(ctx.soulkeyRecoverChineseAudio_("P266-L04",true).reason,"recovery_d
 rows=[[],["P267-L01","267","第1堂","","https://youtu.be/XxQOCQsUx_k","","","","",""]];
 period=[[],["P267","第267期","","","","folder123456789"]];
 assert.equal(ctx.soulkeyRecoverChineseAudio_("P267-L01",false).reason,"ready_for_dispatch");
+rows=[[],["P266-L03","266","第3堂","","https://youtu.be/GoYsxQtQwaI","","","完成","",""]];
+period=[[],["P266","第266期","","","","folder123456789"]];
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P266-L03",false).reason,"existing_asr_not_verified");
+raw={task_id:"P266-L03",youtube_url:rows[1][4],transcript_source:"modal_taiwan_breeze",
+ quality:{video_id:"GoYsxQtQwaI",source_sha256:"a".repeat(64),model_revision:"model"},segments:[{id:0,text:"test"}]};
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P266-L03",false).reason,"ready_for_dispatch");
+reviewExists=true;
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P266-L03",true).reason,"existing_manuscript_protected");
+reviewExists=false;
+raw.quality.source_sha256="bad";
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P266-L03",true).reason,"existing_asr_not_verified");
+raw.quality.source_sha256="a".repeat(64);
+latestStatus="running";
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P266-L03",true).reason,"confirmed_zh_error_required");
+latestStatus="error";
+assert.equal(ctx.soulkeyRecoverChineseAudio_("P266-L03",true).reason,"recovery_dispatched");
 console.log("CHINESE_RECOVERY_DIAGNOSTICS_OK");

@@ -7062,12 +7062,13 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
     if(matches.length!==1)return {ok:false,reason:"task_missing_or_duplicate",note:phase};
     const row=matches[0],lesson=Number(id.slice(-2));
     const url=String(row[4]||"").trim(),asr=String(row[7]||"").trim();
+    const resumeVerifiedAsr=modern&&asr==="完成";
     if(modern&&!soulkeyDriveSourceVideoId_(url))
       return {ok:false,reason:"invalid_youtube_video_id",note:phase};
     if((!modern&&url!==urls[id])||
        Number(String(row[1]||"").replace(/[^0-9]/g,""))!==period||
        Number(String(row[2]||"").replace(/[^0-9]/g,""))!==lesson||
-       (asr!=="錯誤" && !((modern||id==="P265-L01")&&!asr))||
+       (!resumeVerifiedAsr&&asr!=="錯誤" && !((modern||id==="P265-L01")&&!asr))||
        String(row[8]||"").trim()||String(row[9]||"").trim())
       return {ok:false,reason:"source_or_manuscript_state_changed",note:phase};
     if(modern){
@@ -7130,10 +7131,25 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
     const transcript=uniqueChild(folder,"01_中文逐字稿");
     const translation=uniqueChild(folder,"02_翻譯稿");
     phase="protect_manuscripts";
-    if(["segments.json","zh-TW.final.json","polish_report.json"].some(function(name){
+    if(["zh-TW.final.json","zh-TW.review.manifest.json","polish_report.json"].some(function(name){
       return !!cachedFileId_(transcript,name);
     })||cachedFileId_(translation,"en.final.json"))
       return {ok:false,reason:"existing_manuscript_protected",note:phase};
+    const rawExists=!!cachedFileId_(transcript,"segments.json");
+    if(resumeVerifiedAsr){
+      // Read-only dispatch eligibility. The authorized worker revalidates the
+      // registered source, exact audio digest and full VAD before any write.
+      const raw=rawExists?readJsonFile_(transcript,"segments.json"):null;
+      const quality=raw&&raw.quality||{};
+      if(!raw||raw.task_id!==id||raw.transcript_source!=="modal_taiwan_breeze"||
+         soulkeyDriveSourceVideoId_(raw.youtube_url)!==soulkeyDriveSourceVideoId_(url)||
+         quality.video_id!==soulkeyDriveSourceVideoId_(url)||
+         !/^[a-f0-9]{64}$/.test(String(quality.source_sha256||""))||
+         !quality.model_revision||!Array.isArray(raw.segments)||!raw.segments.length)
+        return {ok:false,reason:"existing_asr_not_verified",note:phase};
+    }else if(rawExists){
+      return {ok:false,reason:"existing_manuscript_protected",note:phase};
+    }
     if(retire){
       phase="verify_no_new_github_run";
       const endpoint="https://api.github.com/repos/"+OWNER+"/"+REPO+
