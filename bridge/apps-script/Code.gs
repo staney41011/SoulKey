@@ -7047,19 +7047,36 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
     "P265-L02":"https://youtu.be/UhEKKwVYYlA",
     "P265-L03":"https://youtu.be/5UpQfA0yH04",
     "P265-L04":"https://youtu.be/dOz0wc1Ej6g"};
-  if(!Object.prototype.hasOwnProperty.call(urls,id))return {ok:false,reason:"outside_incident_scope"};
+  const match=String(id||"").match(/^P([1-9][0-9]{0,8})-L0([1-4])$/);
+  const modern=!!match&&Number(match[1])>=266;
+  if(!Object.prototype.hasOwnProperty.call(urls,id)&&!modern)
+    return {ok:false,reason:"outside_incident_scope"};
+  // New lessons may be retried through the signed existing route, never by
+  // forcibly retiring live runtimes. Keep the historical orphan exception.
+  if(modern&&retire)return {ok:false,reason:"orphan_retirement_not_permitted"};
+  const period=modern?Number(match[1]):265;
   let phase="read_task";
   try{
     const rows=getSheetByName_(TASK_SHEET_NAME).getDataRange().getDisplayValues();
     const matches=rows.slice(1).filter(function(r){return String(r[0]||"").trim()===id;});
     if(matches.length!==1)return {ok:false,reason:"task_missing_or_duplicate",note:phase};
     const row=matches[0],lesson=Number(id.slice(-2));
-    if(String(row[4]||"").trim()!==urls[id]||
-       Number(String(row[1]||"").replace(/[^0-9]/g,""))!==265||
+    const url=String(row[4]||"").trim(),asr=String(row[7]||"").trim();
+    if(modern&&!soulkeyDriveSourceVideoId_(url))
+      return {ok:false,reason:"invalid_youtube_video_id",note:phase};
+    if((!modern&&url!==urls[id])||
+       Number(String(row[1]||"").replace(/[^0-9]/g,""))!==period||
        Number(String(row[2]||"").replace(/[^0-9]/g,""))!==lesson||
-       (String(row[7]||"").trim()!=="錯誤" && !(id==="P265-L01" && !String(row[7]||"").trim()))||
+       (asr!=="錯誤" && !((modern||id==="P265-L01")&&!asr))||
        String(row[8]||"").trim()||String(row[9]||"").trim())
       return {ok:false,reason:"source_or_manuscript_state_changed",note:phase};
+    if(modern){
+      const stages=(readLatestStatuses_([id])[id]||{}).stages||{};
+      // Only an actual terminal error is eligible; never manufacture a retry
+      // for a healthy, queued, or still-running job.
+      if(!stages.zh||String(stages.zh.status)!=="error")
+        return {ok:false,reason:"confirmed_zh_error_required",note:phase};
+    }
     phase="read_runtime";
     const p=PropertiesService.getScriptProperties(),all=p.getProperties();
     const active=Object.keys(all).filter(function(k){
@@ -7092,8 +7109,8 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
     phase="resolve_period_folder";
     const periodRows=getSheetByName_(PERIOD_SHEET_NAME).getDataRange().getDisplayValues();
     const periodMatches=periodRows.slice(1).filter(function(r){
-      return Number(String(r[0]||"").replace(/[^0-9]/g,""))===265||
-        Number(String(r[1]||"").replace(/[^0-9]/g,""))===265;
+      return Number(String(r[0]||"").replace(/[^0-9]/g,""))===period||
+        Number(String(r[1]||"").replace(/[^0-9]/g,""))===period;
     });
     if(periodMatches.length!==1)return {ok:false,reason:"period_missing_or_duplicate",note:phase};
     const value=String(periodMatches[0][5]||"").trim();
@@ -7149,7 +7166,7 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
     phase="record_receipt";
     try{
       appendExecutionStatus_(id,"zh","queued",String(result.workflow_run_id||result.nonce.slice(0,12)),0,
-        "恢復中文來源流程（CC / Gemini 優先）","","","","","","");
+        "恢復中文來源流程（Modal 優先）","","","","","","");
     }catch(err){
       return {ok:true,reason:"dispatched_receipt_write_unconfirmed",workflow_run_id:result.workflow_run_id||null,note:soulkeyRecoveryErrorCategory_(err)};
     }
