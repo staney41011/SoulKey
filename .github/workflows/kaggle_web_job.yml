@@ -38,13 +38,13 @@ permissions:
 # Kaggle GPU ASR remains isolated from both.
 # queue: max prevents newer runs silently canceling older pending lessons.
 concurrency:
-  group: ${{ (inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L') && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-p265-api-zh') || (inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE == 'true' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && format('soulkey-github-zh-{0}', inputs.task_id)) || (inputs.stage == 'en' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && format('soulkey-github-en-{0}', inputs.task_id)) || (inputs.stage == 'sheet_qa' && format('soulkey-github-sheets-qa-{0}', inputs.task_id)) || (inputs.stage == 'pilot_tts' && format('soulkey-github-sheets-tts-{0}', inputs.task_id)) || (inputs.stage == 'tts' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-github-tts') || (inputs.stage == 'multi' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-github-multi') || 'soulkey-kaggle-web-worker' }}
+  group: ${{ (inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-modal-primary-zh') || (inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE == 'true' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && format('soulkey-github-zh-{0}', inputs.task_id)) || (inputs.stage == 'en' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && format('soulkey-github-en-{0}', inputs.task_id)) || (inputs.stage == 'sheet_qa' && format('soulkey-github-sheets-qa-{0}', inputs.task_id)) || (inputs.stage == 'pilot_tts' && format('soulkey-github-sheets-tts-{0}', inputs.task_id)) || (inputs.stage == 'tts' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-github-tts') || (inputs.stage == 'multi' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' && 'soulkey-github-multi') || 'soulkey-kaggle-web-worker' }}
   queue: max
   cancel-in-progress: false
 
 jobs:
   launch:
-    if: ${{ !(inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L')) && (((inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE != 'true') || (inputs.stage != 'zh' && inputs.stage != 'en' && inputs.stage != 'multi' && inputs.stage != 'tts' && inputs.stage != 'pilot_tts' && inputs.stage != 'sheet_qa')) || vars.SOULKEY_CPU_WORKER_ENABLED == 'false') }}
+    if: ${{ !(inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false') && (((inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE != 'true') || (inputs.stage != 'zh' && inputs.stage != 'en' && inputs.stage != 'multi' && inputs.stage != 'tts' && inputs.stage != 'pilot_tts' && inputs.stage != 'sheet_qa')) || vars.SOULKEY_CPU_WORKER_ENABLED == 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -276,6 +276,7 @@ jobs:
               FINAL_STATUS="ERROR"
               break
             }
+            echo "Kaggle pre-launch state: $(printf '%s\n' "$BEFORE" | grep -Eo 'KernelWorkerStatus\.[A-Z_]+' | head -n 1 || true)"
             if ! echo "$BEFORE" | grep -Eq 'KernelWorkerStatus\.(COMPLETE|ERROR|CANCEL_ACKNOWLEDGED|NEW_SCRIPT)"'; then
               echo "::error title=Kaggle worker not idle::Existing session must reach a confirmed terminal state; no new version submitted."
               FINAL_STATUS="ERROR"
@@ -476,7 +477,7 @@ jobs:
   cpu:
     # Only API translation and TTS: they do not need Kaggle or CUDA.
     name: API worker (no local ASR)
-    if: ${{ ((inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L')) || (inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE == 'true') || inputs.stage == 'en' || inputs.stage == 'multi' || inputs.stage == 'tts' || inputs.stage == 'pilot_tts' || inputs.stage == 'sheet_qa') && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' }}
+    if: ${{ ((inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true') || (inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE == 'true') || inputs.stage == 'en' || inputs.stage == 'multi' || inputs.stage == 'tts' || inputs.stage == 'pilot_tts' || inputs.stage == 'sheet_qa') && vars.SOULKEY_CPU_WORKER_ENABLED != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.stage == 'zh' && 90 || inputs.stage == 'en' && 45 || 300 }}
     permissions:
@@ -544,13 +545,13 @@ jobs:
           ffprobe -version | head -n 1
 
       - name: Install Modal SDK for enabled Chinese GPU route
-        if: ${{ inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L') && vars.SOULKEY_MODAL_ENABLED == 'true' }}
+        if: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' }}
         run: python -m pip install --disable-pip-version-check -q 'modal==1.7.0'
 
       - name: Execute API translation or authorized Modal Chinese ASR
         shell: bash
         env:
-          SOULKEY_MODAL_ENABLED: ${{ inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L') && vars.SOULKEY_MODAL_ENABLED == 'true' && '1' || '0' }}
+          SOULKEY_MODAL_ENABLED: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && '1' || '0' }}
           MODAL_API: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_API || '' }}
           MODAL_TOKEN_ID: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_TOKEN_ID || '' }}
           MODAL_TOKEN_SECRET: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_TOKEN_SECRET || '' }}

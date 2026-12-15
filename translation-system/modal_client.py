@@ -1,4 +1,4 @@
-"""Private authenticated Modal client for SoulKey P265.
+"""Private authenticated Modal client for registered SoulKey lessons.
 This is a staging/compute adapter, not a formal Drive publisher."""
 from decimal import Decimal
 from pathlib import Path
@@ -12,8 +12,11 @@ APP="soulkey-gpu-worker"
 VOLUME="soulkey-models"
 REV="4fa41c69d0df5ff82a9b38851908ce4123ddc8df"
 
+def valid_task_id(task_id):
+    return isinstance(task_id,str) and re.fullmatch(r"P[1-9][0-9]{0,8}-L(?:0[1-9]|[1-9][0-9]{0,2})",task_id) is not None
+
 def validate_input(task_id,wav):
-    if not re.fullmatch(r"P265-L0[1-4]",task_id):
+    if not valid_task_id(task_id):
         raise ValueError("task_outside_authorized_scope")
     wav=Path(wav)
     with wave.open(str(wav),"rb") as f:

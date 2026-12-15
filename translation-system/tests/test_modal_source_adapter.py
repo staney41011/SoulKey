@@ -12,7 +12,10 @@ class ModalRouteTest(unittest.TestCase):
             self.assertFalse(modal_enabled("P265-L01"))
         with patch.dict(os.environ,{"SOULKEY_MODAL_ENABLED":"1"}):
             self.assertTrue(modal_enabled("P265-L01"))
-            self.assertFalse(modal_enabled("P264-L01"))
+            for task in ("P266-L03","P266-L04","P267-L01","P999-L12","P264-L01"):
+                self.assertTrue(modal_enabled(task))
+            for task in ("P0-L01","P266-L00","P266-L01/../P265-L01","not-a-task"):
+                self.assertFalse(modal_enabled(task))
     def test_credentials_fail_closed(self):
         from modal_source_adapter import transcribe_verified
         with patch.dict(os.environ,{"SOULKEY_MODAL_ENABLED":"1","MODAL_TOKEN_ID":"","MODAL_TOKEN_SECRET":""}):

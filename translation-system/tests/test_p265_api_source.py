@@ -16,6 +16,9 @@ class P265ApiSource(unittest.TestCase):
     def test_route_no_cpu_asr(self):
         workflow=(ROOT/".github/workflows/kaggle_web_job.yml").read_text(encoding="utf-8")
         worker=(ROOT/"translation-system/web_job_worker.py").read_text(encoding="utf-8")
-        self.assertIn("!(inputs.stage == 'zh' && startsWith(inputs.task_id, 'P265-L'))",workflow)
-        self.assertIn("soulkey-p265-api-zh",workflow)
+        self.assertIn("!(inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false')",workflow)
+        self.assertIn("soulkey-modal-primary-zh",workflow)
+        self.assertNotIn("startsWith(inputs.task_id, 'P265-L')",workflow)
+        self.assertIn("from modal_client import valid_task_id",worker)
+        self.assertIn("if valid_task_id(args.task_id):",worker)
         self.assertNotIn('authorized_audio_asr.py',worker)

@@ -606,7 +606,8 @@ def main():
             folders = resolve_lesson_folders(drive, sheets, int(row[1]), str(row[2]))
             # Registered sources are bound to stable course identity and exact
             # video ID. Do not reuse a manuscript if its registered source changes.
-            if args.task_id in {"P265-L01","P265-L02","P265-L03","P265-L04"}:
+            from modal_client import valid_task_id
+            if valid_task_id(args.task_id):
                 from tempfile import TemporaryDirectory
                 from drive_source_registry import resolve_registered_link, link_fingerprint
                 from source_revision import _read_json

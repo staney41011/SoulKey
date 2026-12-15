@@ -10,7 +10,7 @@ import wave
 from pathlib import Path
 
 from authorized_audio_asr import acquire
-from modal_client import stage_and_transcribe, REV
+from modal_client import stage_and_transcribe, REV, valid_task_id
 from source_revision import video_id
 from transcript_qa import prepare_asr_segments
 
@@ -18,8 +18,7 @@ class SourceUnavailable(RuntimeError):
     """Only an unavailable source permits the video API alternative."""
 
 def modal_enabled(task_id):
-    return os.getenv("SOULKEY_MODAL_ENABLED") == "1" and task_id in {
-        "P265-L01","P265-L02","P265-L03","P265-L04"}
+    return os.getenv("SOULKEY_MODAL_ENABLED") == "1" and valid_task_id(task_id)
 
 def transcribe_verified(drive, folders, task, duration, glossary):
     if not modal_enabled(task["task_id"]):
