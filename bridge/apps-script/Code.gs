@@ -7213,7 +7213,7 @@ function soulkeyDriveSourceRequest_(action,req) {
   const lock=LockService.getScriptLock();
   let locked=false;
   try {
-    if(!/^P265-L0[1-4]$/.test(response.task_id))throw new Error("modal_scope_not_enabled");
+    if(!/^P[1-9][0-9]{0,8}-L0[1-4]$/.test(response.task_id))throw new Error("invalid_task_id");
     lock.waitLock(30000);locked=true;
     const tasks=readTasks_().filter(function(t){return t.id===response.task_id;});
     if(tasks.length!==1)throw new Error("task_not_unique");

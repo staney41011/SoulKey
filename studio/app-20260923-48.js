@@ -350,6 +350,7 @@ function applyLatestPeriodToNewTask(){
   const latest=latestPeriodForNewTask();
   input.value=String(latest);
   updateTaskCodes();
+  populateScheduleUrls();
 }
 
 function showView(name, options={}){
@@ -2947,7 +2948,17 @@ document.getElementById("dashboard-period")?.addEventListener("change",e=>{
   renderTasks();
 });
 
-document.getElementById("period").addEventListener("input",updateTaskCodes);
+function populateScheduleUrls(){
+  const period=Number(document.getElementById("period").value)||0;
+  for(let i=1;i<=4;i++){
+    const field=document.getElementById("youtube-url-"+i);
+    if(field)field.value=String(taskAtSchedulePosition(period,i)?.url||"");
+  }
+}
+document.getElementById("period").addEventListener("input",()=>{
+  updateTaskCodes();
+  populateScheduleUrls();
+});
 
 // Native Drive source editor: central receipt only, never saved locally.
 const driveSourceRows=new Map();
@@ -2990,7 +3001,7 @@ function refreshDriveSourceEditor(){
   resetDriveSourceEditor();
   const period=Number(document.getElementById("period").value);
   const state=document.getElementById("drive-source-state");
-  if(period!==265){state.textContent="目前 Modal 原始影片設定先開放第265期。";return;}
+  if(!Number.isInteger(period)||period<1){state.textContent="請先選擇有效期數。";return;}
   if(!bridgeAuthenticated){state.textContent="請先完成控制中心連線。";return;}
   if(!bridgeDriveSourceEditor){
     state.textContent="原始影片編輯器需等待中央控制中心版本更新，目前欄位不可儲存。";
@@ -3014,7 +3025,7 @@ function receiveDriveSourceResult(data){
   const button=document.getElementById("drive-source-save-"+i);
   if(!data.ok){
     driveSourceRows.delete(i);
-    const errors={drive_file_access_denied:"無法讀取檔案，請確認 Google Drive 分享權限",
+    const errors={course_identity_invalid:"中央 YouTube 網址無效，請先儲存正確網址",drive_file_access_denied:"無法讀取檔案，請確認 Google Drive 分享權限",
       drive_file_not_supported:"檔案不是可用音訊或影片，或大小超過3GB",
       active_worker_present:"此課程正在執行，暫時不可修改",
       existing_manuscript_protected:"已有逐字稿或定稿，禁止直接替換來源",
@@ -3102,7 +3113,7 @@ function receiveCcSourceResult(data){
   const i=p.i,input=document.getElementById("cc-source-url-"+i),button=document.getElementById("cc-source-save-"+i);
   if(!data.ok){
     ccSourceRows.delete(i);
-    const errors={invalid_cc_youtube_url:"請輸入有效 YouTube 網址",active_worker_present:"此堂任務執行中",
+    const errors={course_identity_invalid:"中央 YouTube 網址無效，請先儲存正確網址",invalid_cc_youtube_url:"請輸入有效 YouTube 網址",active_worker_present:"此堂任務執行中",
       existing_english_manuscript_protected:"已有英文字幕或稿件，為保護既有資料暫不可修改",
       source_changed_refresh:"中央設定已變更"};
     ccSourceMessage(i,(errors[data.error]||"中央未確認操作")+"；請重新讀取。");return;
@@ -3159,6 +3170,19 @@ document.getElementById("task-form").addEventListener("submit",async e=>{
     return;
   }
 
+  const invalid=entries.find(x=>{
+    const existing=taskAtSchedulePosition(period,x.lessonNo);
+    if(existing?.url===x.url)return false;
+    try{
+      const u=new URL(x.url);
+      if(u.protocol!=="https:"||u.username||u.password||u.port)return true;
+      const id=["youtu.be","www.youtu.be"].includes(u.hostname)?u.pathname.split("/")[1]:
+        ["youtube.com","www.youtube.com","m.youtube.com"].includes(u.hostname)?
+        (u.pathname==="/watch"?u.searchParams.get("v"):u.pathname.match(/^\/(?:shorts|live)\/([^/]+)\/?$/)?.[1]):"";
+      return !/^[A-Za-z0-9_-]{11}$/.test(id||"");
+    }catch(_){return true;}
+  });
+  if(invalid){alert("第"+invalid.lessonNo+"堂 YouTube 網址不完整，影片 ID 必須是11個字元。");return;}
   const replacements=entries.filter(x=>{
     const existing=taskAtSchedulePosition(period,x.lessonNo);
     return existing && existing.url && existing.url!==x.url;

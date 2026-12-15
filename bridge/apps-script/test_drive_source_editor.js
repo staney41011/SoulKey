@@ -46,4 +46,10 @@ reset();task.asr="完成";assert.equal(save().error,"existing_manuscript_protect
 reset();rows[1][3]=url;assert.equal(save("").error,"source_changed_refresh");assert.equal(writes,0);
 reset();rows.push(rows[1].slice());assert.equal(get().error,"duplicate_source_registration");
 assert.equal(ctx.soulkeyDriveSourceParse_("https://drive.google.com/open?id=abcdefghijklmnop").url,url);
+for(const period of [266,267,999]){
+ reset();task.id="P"+period+"-L03";task.period=period;task.lesson="第3堂";
+ assert.equal(get().ok,true);assert.equal(save().ok,true);
+ active=true;assert.equal(save("",url).error,"active_worker_present");
+}
+reset();task.url="https://youtu.be/GoYsxQtQwa";assert.equal(get().error,"course_identity_invalid");
 console.log("native drive source editor tests passed");
