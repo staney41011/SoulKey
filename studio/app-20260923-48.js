@@ -611,17 +611,30 @@ function normalizeRemoteStatus(item){
 function remoteStatusText(status){
   const map={
     pending:"等待執行",
-    queued:"Kaggle 排隊中",
-    running:"Kaggle 執行中",
+    queued:"等待雲端工作佇列",
+    running:"雲端處理中",
     needs_review:"待人工確認",
     done:"完成",
     error:"執行失敗",
     stale:"上游資料已失效，需檢查",
-    delayed:"長時間未回報，先查Kaggle"
+    delayed:"長時間未回報，需核對雲端工作狀態"
   };
   return map[status] || status || "";
 }
 
+// Worker progress values (1/95/100) are lifecycle markers, not measured
+// audio coverage. Only native verified counts may be presented as percentages.
+function remoteStageDisplay(item){
+  if(!item)return "尚未取得中央進度";
+  const reason=remoteErrorReason(item);
+  const message=String(item.message||"").trim();
+  if(item.status==="error"&&/source_video_metadata_mismatch|verified_video_duration_unavailable|invalid_source_video_id/i.test(reason+" "+message))
+    return "影片來源驗證失敗";
+  if(item.status==="needs_review")return "待人工確認（非正式完成）";
+  if(item.status==="running")return "雲端處理中（無實測百分比）";
+  if(item.status==="queued")return "已排隊，尚未確認開始";
+  return remoteStatusText(item.status);
+}
 function remoteErrorReason(item){
   if(!item || String(item.status||"")!=="error") return "";
   return String(
@@ -1139,9 +1152,8 @@ function renderTasks(){
             '</span>'+
             '<span class="muted">'+escapeHtml(
               remoteActive
-                ? remoteStatusText(remoteActive.status)+
-                  (remoteActive.status!=="delayed" && remoteActive.progress ? " "+remoteActive.progress+"%" : "")
-                : t.status
+                ? remoteStageDisplay(remoteActive)
+                : (t.remoteUpdatedAt?"未查到進行中的中央工作":"尚未取得中央工作狀態")
             )+'</span>'+
           '</div>'+
           (failureReason
@@ -1160,7 +1172,7 @@ function renderTasks(){
             (complete
               ? "已完成"
               : nextRemote && nextRemote.status==="running"
-                ? "執行中 "+(nextRemote.progress||"")+"%"
+                ? "雲端處理中"
                 : nextRemote && nextRemote.status==="queued"
                   ? "排隊中"
                   : nextRemote && nextRemote.status==="error"
@@ -2499,14 +2511,15 @@ function renderTaskDetail(task){
 
   document.getElementById("detail-meta").innerHTML=
     '<b>'+escapeHtml(task.id)+'</b>'+
-    '<span>'+escapeHtml(task.status)+'</span>'+
+    '<span>'+escapeHtml(activeRemoteStatus(task)?remoteStageDisplay(activeRemoteStatus(task)):
+      (task.remoteUpdatedAt?"已取得中央狀態":"等待中央狀態"))+'</span>'+
     '<small>'+escapeHtml(task.url)+'</small>';
 
   document.getElementById("detail-stage-list").innerHTML=workflow.map((stage,i)=>{
     const state=stageState(task,i);
     const remote=remoteStageStatus(task,stage.key);
     const label=remote
-      ? remoteStatusText(remote.status)+(remote.progress ? " "+remote.progress+"%" : "")
+      ? remoteStageDisplay(remote)
       : state==="done"?"已完成":state==="current"?"目前步驟":"尚未開放";
     const stageFailure=remoteErrorReason(remote);
     const reviewStage=["zh","en-review"].includes(stage.key);
@@ -2879,7 +2892,7 @@ function confirmNextStage(taskId){
   const ok=confirm(
     task.id+"｜"+task.lesson+"\n\n"+
     (retry?"重新執行：":"確定執行下一步驟：")+"\n"+next.label+"？\n\n"+
-    "確認後會送到 GitHub Actions，再啟動 Kaggle Web Worker。完成前下一步會保持鎖定。"
+    "確認後由中央選擇雲端運算路線；中文辨識優先 Modal。送出後以中央回執及實際成果判定進度。"
   );
   if(!ok) return;
 
@@ -2897,15 +2910,8 @@ function confirmNextStage(taskId){
     return;
   }
 
-  task.status="排隊中："+next.label;
-  task.remoteStages=task.remoteStages||{};
-  task.remoteStages[next.key]={
-    task_id:task.id,
-    stage:next.key,
-    status:"queued",
-    progress:"0",
-    message:"已送出 Kaggle Web Job"
-  };
+  // Transport submission is not a confirmed dispatch receipt.
+  task.status="已送出請求，等待中央確認："+next.label;
   save(STORE.tasks,tasks);
   renderTasks();
 
@@ -3903,8 +3909,7 @@ async function waitForAiEnglishTranslation(taskId,button,statusEl){
         return;
       }
       if(remote?.status==="running"){
-        statusEl.textContent="英文稿處理中"+
-          (Number(remote.progress)>0?"（"+remote.progress+"%）":"")+
+        statusEl.textContent="英文稿處理中（尚無實測百分比）"+
           (remote.message?"："+remote.message:"");
       }else{
         statusEl.textContent=remote?.status==="delayed"?"等待服務恢復，中央任務尚未完成。":"已送出，等待中央工作佇列；請勿重複送出。";
@@ -5583,7 +5588,7 @@ window.addEventListener("message",event=>{
         }
         requestTaskStatuses();
       }
-      alert("Kaggle 工作送出失敗："+(data.message || data.error || "未知錯誤"));
+      alert("雲端工作送出失敗："+(data.message || data.error || "未知錯誤"));
     }
   }
 

@@ -12,11 +12,29 @@
   let overviewTasks=[],overviewConnected=false,overviewQueue=[],overviewPending=new Set(),overviewTimers=new Map(),overviewPeriod=0;
   const recoveryPending=new Map(),overviewFresh=new Map(),overviewData=new Map();
   const compactLangs=["en","es","th","id","km","vi"];
+  let lastOverviewRefresh=0;
+  function prerequisite(task,info){
+    if(info?.english_final_ready)return "";
+    const zh=task?.remoteStages?.zh||task?.remoteStages?.asr;
+    const en=task?.remoteStages?.["en-review"]||task?.remoteStages?.en;
+    if(zh?.status==="error")return "中文來源／辨識失敗";
+    if(zh?.status==="queued")return "中文辨識待排隊";
+    if(zh?.status==="running")return "中文處理中";
+    if(zh?.status==="needs_review")return "待中文人工定稿";
+    if(en?.status==="error")return "英文稿取得失敗";
+    if(en?.status==="queued"||en?.status==="running")return "英文稿處理中";
+    return "待英文人工定稿";
+  }
+  function countLabel(n,total){
+    if(!Number.isFinite(n)||!Number.isFinite(total)||total<=0||n<0||n>total)return "尚無可核對數量";
+    return n+"/"+total+"（"+(n===total?100:Math.floor(n/total*100))+"%）";
+  }
   function phaseLabel(item){
     if(!item)return "等待資料";
     if(item.share_ready)return "已交付";
     if(item.recovery?.state==="blocked")return "需介入："+(item.recovery.reason||"任務暫停");
-    if(!item.translation_ready)return "待初譯";
+    if(!item.translation_ready)return Number(item.translation_total)>0?
+      "初譯 "+countLabel(Number(item.translation_count||0),Number(item.translation_total)):"初譯尚未驗證完成";
     if(item.qa_repair_exhausted)return "AI 修復已達上限，尚未交付";
     if(item.lang!=="en"&&item.qa_state!=="approved_risk_based")
       return item.qa_error?"QA："+item.qa_error:qaText(item);
@@ -61,11 +79,13 @@
     overviewTasks=(tasks||[]).filter(isNative).sort((a,b)=>a.id.localeCompare(b.id));
     const period=Number(overviewTasks[0]?.period)||0;
     const changed=period!==overviewPeriod;
-    if(changed){overviewPeriod=period;overviewQueue=[];overviewPending.clear();
+    if(changed){lastOverviewRefresh=0;overviewPeriod=period;overviewQueue=[];overviewPending.clear();
       overviewTimers.forEach(timer=>root.clearTimeout?.(timer));overviewTimers.clear();overviewFresh.clear();overviewData.clear();}
     drawOverview();
-    if(changed&&overviewConnected&&overviewTasks.length)
+    if(overviewConnected&&overviewTasks.length&&(changed||Date.now()-lastOverviewRefresh>=60000)&&!overviewPending.size){
+      lastOverviewRefresh=Date.now();
       root.setTimeout?.(()=>{if(overviewPeriod===period&&!overviewPending.size)refreshOverview();},500);
+    }
   }
   function drawOverview(){
     const panel=document.getElementById("native-period-overview");
@@ -80,20 +100,22 @@
     let required=0,delivered=0,known=0,hasExtra=false;
     const issues=[];
     const setText=(id,value)=>{const node=document.getElementById(id);if(node)node.textContent=value;};
-    const statusCell=(item,selected,current,info)=>{
+    const statusCell=(item,selected,current,info,task)=>{
       if(!current)return {tone:"unknown",text:info?.ok===false?"讀取失敗":"待讀取"};
       if(!selected)return {tone:"off",text:"未選用"};
-      if(!info.english_final_ready)return {tone:"waiting",text:"待英文"};
+      if(!info.english_final_ready){const text=prerequisite(task,info);
+        return {tone:text.includes("失敗")?"attention":"waiting",text};}
       if(item?.share_ready)return {tone:"done",text:"已交付"};
       if(!item)return {tone:"unknown",text:"待核對"};
       if(item.recovery?.state==="blocked"||item.qa_repair_exhausted||item.qa_error||["error","needs_review","stale_audio","missing_or_invalid_file"].includes(item.audio_state))
         return {tone:"attention",text:"待介入"};
-      if(!item.translation_ready)return {tone:"working",text:"初譯"};
+      if(!item.translation_ready)return {tone:"waiting",text:"初譯未完成"};
       if(item.lang!=="en"&&item.qa_state!=="approved_risk_based")
         return {tone:"working",text:"QA 驗收"};
-      if(item.audio_state==="pending_delivery_check")return {tone:"waiting",text:"待交付核對"};
+      if(item.audio_state==="pending_delivery_check")return {tone:"waiting",
+        text:/已有配音紀錄/.test(item.audio_issue||"")?"配音紀錄待核對":"配音狀態待核對"};
       if(item.audio_state==="done")return {tone:"waiting",text:item.classroom_copy_state==="copied"?"待索引":"待匯入"};
-      return {tone:"working",text:item.audio_state==="queued"?"配音中":"待配音"};
+      return {tone:"waiting",text:item.audio_state==="queued"?"配音排隊／待回報":"待配音"};
     };
     if(rows)rows.innerHTML=overviewTasks.map(t=>{
       const info=overviewData.get(t.id)||last.get(t.id);
@@ -108,8 +130,8 @@
       if(current)selectedCodes.forEach(lang=>{
         const item=info.languages?.find(i=>i.lang===lang);
         if(item?.share_ready)return;
-        const label=!info.english_final_ready?"等待英文人工定稿":phaseLabel(item);
-        const code=statusCell(item,true,current,info);
+        const label=!info.english_final_ready?prerequisite(t,info):phaseLabel(item);
+        const code=statusCell(item,true,current,info,t);
         const reason=item?.recovery?.reason;
         issues.push('<div class="native-overview-issue"><div class="issue-mark '+code.tone+'" aria-hidden="true">'+(code.tone==="attention"?"!":"·")+
           '</div><div class="issue-copy"><b>'+escape(t.lesson||t.id)+' · '+escape(LANG[lang]||lang)+
@@ -119,14 +141,14 @@
       const cells=compactLangs.map(lang=>{
         const item=current?info.languages?.find(i=>i.lang===lang):null;
         const selected=current&&selectedCodes.includes(lang);
-        const label=!current?(info?.ok===false?String(info.error||"讀取失敗"):"待讀取"):!selected?"未選用":!info.english_final_ready?"待英文定稿":phaseLabel(item);
-        const c=statusCell(item,selected,current,info);
+        const label=!current?(info?.ok===false?String(info.error||"讀取失敗"):"待讀取"):!selected?"未選用":!info.english_final_ready?prerequisite(t,info):phaseLabel(item);
+        const c=statusCell(item,selected,current,info,t);
         return '<td title="'+escape(label)+'"><span class="production-status '+c.tone+'"><i aria-hidden="true"></i>'+escape(c.text)+'</span></td>';
       }).join("");
       return '<tr><th scope="row">'+escape(t.lesson||t.id)+'</th>'+cells+'</tr>';
     }).join("");
     const allKnown=known===overviewTasks.length;
-    const percent=allKnown&&required?Math.round(delivered/required*100):0;
+    const percent=allKnown&&required?Math.floor(delivered/required*100):0;
     setText("native-metric-delivered",known?String(delivered)+(allKnown?"/"+required:""):"—");
     setText("native-metric-pending",allKnown?String(Math.max(0,required-delivered)):"—");
     setText("native-metric-checked",known+"/"+overviewTasks.length);
@@ -157,6 +179,7 @@
   }
   function refreshOverview(){
     if(!overviewConnected||overviewPending.size)return;
+    lastOverviewRefresh=Date.now();
     overviewQueue=overviewTasks.map(t=>t.id);overviewFresh.clear();
     nextOverview();
   }
@@ -273,12 +296,14 @@
     }
     const full=info.semantic_review_scope==="full_semantic_review";
     if(header)header.textContent=info.can_publish?
-      (full?"已達全文 QA＋音檔版本驗收條件":"已達風險式 QA＋音檔版本驗收條件"):"新版 Sheets／Gemma 4／配音進行中";
+      (full?"已達全文 QA＋音檔版本驗收條件":"已達風險式 QA＋音檔版本驗收條件"):
+      (!info.english_final_ready?"等待英文定稿，尚未開始多語製作":"多語製作與交付狀態");
     if(summary)summary.textContent= !info.english_final_ready?
       "等待英文人工定稿。中文及英文定稿仍由原本的網頁流程進行。":
-      "初譯 "+info.translation_done+"/"+info.translation_required+
-      " 語｜AI QA "+info.qa_done+"/"+info.qa_required+
-      " 語｜正式音檔 "+info.audio_done+"/"+info.audio_required+
+      "完成初譯 "+countLabel(info.translation_done,info.translation_required)+
+      " 語｜QA 通過 "+countLabel(info.qa_done,info.qa_required)+
+      " 語｜正式 MP3 "+countLabel(info.audio_done,info.audio_required)+
+      " 語｜正式交付 "+countLabel((info.languages||[]).filter(x=>x.audio_selected&&x.share_ready).length,info.audio_required)+
       (full?" 語。品質審核為全文逐段 AI 語意驗收；必要時明確記錄人工覆核。":" 語。品質審核為「風險段落＋抽樣」，不是全文逐段語意驗收。");
     if(blocker)blocker.textContent=info.can_publish?
       "所有已選語言的文字與正式 MP3 版本一致，正式發布由中央自動接續。":

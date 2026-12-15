@@ -1,0 +1,26 @@
+"use strict";
+const fs=require("fs"),vm=require("vm"),assert=require("node:assert/strict"),path=require("path");
+const app=fs.readFileSync(path.join(__dirname,"../app-20260923-48.js"),"utf8");
+const begin=app.indexOf("function remoteStatusText("),end=app.indexOf("function activeRemoteStatus(",begin);
+const ctx=vm.createContext({});
+vm.runInContext(app.slice(begin,end),ctx);
+assert.equal(ctx.remoteStageDisplay({status:"running",progress:"1"}),"雲端處理中（無實測百分比）");
+assert.equal(ctx.remoteStageDisplay({status:"needs_review",progress:"95"}),"待人工確認（非正式完成）");
+assert.equal(ctx.remoteStageDisplay({status:"error",progress:"100",message:"source_video_metadata_mismatch"}),"影片來源驗證失敗");
+assert.equal(ctx.remoteStageDisplay({status:"queued",progress:"0"}),"已排隊，尚未確認開始");
+const src=fs.readFileSync(path.join(__dirname,"../native-pipeline.js"),"utf8");
+const listeners={},timers=[],requests=[];
+const elements=Object.fromEntries(["native-period-overview","native-period-rows","native-period-count","native-period-blockers","native-period-refresh","native-metric-checked"].map(k=>[k,{innerHTML:"",textContent:"",hidden:false}]));
+const window={addEventListener:(type,fn)=>(listeners[type]??=[]).push(fn),setTimeout:(fn,ms)=>(timers.push({fn,ms}),timers.length),clearTimeout:()=>{}};
+vm.runInNewContext(src,{window,document:{getElementById:k=>elements[k]||null,querySelectorAll:()=>[]}});
+const tasks=[{id:"P266-L03",period:266,lesson:"第3堂",remoteStages:{zh:{status:"error"}}},{id:"P266-L04",period:266,lesson:"第4堂"}];
+window.SoulKeyNativeUI.renderOverview(tasks,true,{request:q=>(requests.push(q),true)});
+timers.find(t=>t.ms===500).fn();
+function receive(id,ready,languages){listeners.message.forEach(fn=>fn({data:{source:"soulkey-bridge",type:"native_overview_status",task_id:id,ok:true,english_final_ready:ready,selected_audio_languages:["en","es"],languages}}));}
+receive("P266-L03",false,[]);
+receive("P266-L04",true,[{lang:"en",share_ready:true},{lang:"es",translation_ready:true,qa_state:"approved_risk_based",audio_state:"queued"}]);
+assert.match(elements["native-period-rows"].innerHTML,/中文來源／辨識失敗/);
+assert.match(elements["native-period-rows"].innerHTML,/配音排隊／待回報/);
+assert.doesNotMatch(elements["native-period-rows"].innerHTML,/配音中/);
+assert.match(elements["native-period-count"].textContent,/25% 正式交付/);
+console.log("TRUTHFUL_PROGRESS_LIFECYCLE_AND_VERIFIED_DELIVERY_OK");
