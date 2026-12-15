@@ -177,4 +177,20 @@ class RegistryTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,"403"):
                     reg.resolve_cc_source(None,task)
 
+class ProductionRoutingTests(unittest.TestCase):
+    def test_all_registered_periods_use_native_cc_route_when_enabled(self):
+        root=Path(__file__).resolve().parents[2]
+        workflow=(root/".github/workflows/kaggle_web_job.yml").read_text(encoding="utf8")
+        for line in workflow.splitlines():
+            if "SOULKEY_SUPADATA_ENABLED:" in line or "SUPADATA_API_KEY:" in line:
+                self.assertIn("inputs.stage == 'en' && inputs.lang == 'cc-refresh'",line)
+                self.assertIn("vars.SOULKEY_SUPADATA_ENABLED == 'true'",line)
+                self.assertNotIn("P265",line)
+        self.assertIn("SOULKEY_SUPADATA_ENABLED:",workflow)
+        worker=(root/"translation-system/web_job_worker.py").read_text(encoding="utf8")
+        self.assertIn('if os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true":',worker)
+        runner=(root/"translation-system/gemini_text_production_runner.py").read_text(encoding="utf8")
+        self.assertNotIn('message=f"Gemini {args.stage} 執行中"',runner)
+        self.assertIn('DEFAULT_TEXT_MODEL + "）處理中',runner)
+
 if __name__=="__main__": unittest.main()

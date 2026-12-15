@@ -1,6 +1,13 @@
 name: SoulKey Supadata Native CC Probe
 on:
   workflow_dispatch:
+    inputs:
+      video_url:
+        type: string
+        default: "https://youtu.be/4UKZH-C0Cq4"
+      duration:
+        type: string
+        default: "1832"
 permissions:
   contents: read
 jobs:
@@ -14,4 +21,6 @@ jobs:
       - name: Verify native English captions without production writes
         env:
           SUPADATA_API_KEY: ${{ secrets.SUPADATA_API_KEY }}
-        run: python -u scripts/soulkey_supadata_probe.py
+          PROBE_VIDEO_URL: ${{ inputs.video_url }}
+          PROBE_DURATION: ${{ inputs.duration }}
+        run: python -u scripts/soulkey_supadata_probe.py --url "$PROBE_VIDEO_URL" --duration "$PROBE_DURATION"

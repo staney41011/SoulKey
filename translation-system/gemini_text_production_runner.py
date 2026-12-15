@@ -738,7 +738,10 @@ def main():
         args.stage,
         sheets=sheets,
         run_id=run_id,
-        message=f"Gemini {args.stage} 執行中",
+        message=(
+            {"en":"AI 英文草稿翻譯", "polish":"AI 中文校稿", "vernacular":"AI 白話文校正"}[args.stage]
+            + "（" + DEFAULT_TEXT_MODEL + "）處理中；非正式定稿"
+        ),
         progress=5,
     )
 
