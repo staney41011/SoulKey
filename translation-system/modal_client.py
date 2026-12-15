@@ -56,6 +56,15 @@ def measure_saved_speech(task_id,digest,duration):
         raise RuntimeError("vad_source_receipt_mismatch")
     return proof
 
+def transcribe_saved_gaps(task_id,digest,windows):
+    import modal
+    from modal_auth import configure
+    if not valid_task_id(task_id) or not re.fullmatch(r"[a-f0-9]{64}",str(digest)):
+        raise RuntimeError("gap_source_identity_invalid")
+    configure()
+    check_budget(modal)
+    return modal.Function.from_name(APP,"transcribe_staged_gaps").remote(task_id,digest,windows)
+
 def stage_and_transcribe(task_id,wav,glossary,output_dir,profile="primary"):
     if profile not in ("primary","independent-v1"):
         raise ValueError("invalid_asr_profile")

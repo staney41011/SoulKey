@@ -7,7 +7,7 @@ from zh_source_quality import validate_coverage
 QA_VERSION = "asr-qa-v1"
 MAX_NEIGHBOR_GAP = 1.5
 
-def prepare_asr_segments(raw_rows, duration, speech_evidence=None):
+def prepare_asr_segments(raw_rows, duration, speech_evidence=None, *, diagnostic_only=False):
     """Preserve text order and use only existing timestamp anchors.
 
     Zero-length/inverted tiny fragments may join a neighboring cue. Empty
@@ -86,7 +86,14 @@ def prepare_asr_segments(raw_rows, duration, speech_evidence=None):
         raise RuntimeError("repair_text_preservation_failed")
     if any(rows[i]["start"]<rows[i-1]["start"] for i in range(1,len(rows))):
         raise RuntimeError("nonmonotonic_transcript_timestamp")
-    quality=validate_coverage(rows,duration,speech_evidence)
+    if diagnostic_only:
+        # Not publishable; only for bounded repair planning, after all structural checks.
+        if speech_evidence is None:raise RuntimeError("diagnostic_requires_vad")
+        from speech_coverage import measure
+        quality=measure(rows,duration,speech_evidence)
+        quality["covered_seconds"]=sum(b-a for a,b in __import__("speech_coverage").merge([(x["start"],x["end"]) for x in rows]))
+    else:
+        quality=validate_coverage(rows,duration,speech_evidence)
     quality["qa"]={
         "version":QA_VERSION,"raw_segments":len(raw_rows),"accepted_segments":len(rows),
         "raw_segments_sha256":raw_digest,"repairs":repairs,"text_preserved":True,

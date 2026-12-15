@@ -50,7 +50,67 @@ def prepare_manual_review(drive,folder,task_id,work,authorize,vad_provider=None)
     if not isinstance(raw,dict):
         raise RuntimeError("manual_handoff_source_missing")
     speech_evidence=vad_provider(raw,task_id) if vad_provider else None
-    draft=build_manual_draft(raw,task_id,speech_evidence)
+    try:
+        draft=build_manual_draft(raw,task_id,speech_evidence)
+    except RuntimeError as exc:
+        if str(exc)!="transcript_coverage_or_repetition_failed" or speech_evidence is None:
+            raise
+        from gap_repair import repair
+        from transcript_qa import prepare_asr_segments
+        from google_io import upload_or_replace_file,download_drive_file
+        from copy import deepcopy
+        # Do not repair any manuscript already opened for human review.
+        def protect():
+            authorize()
+            for name in ("zh-TW.final.json","zh-TW.review.manifest.json","polish_report.json"):
+                if find_file(drive,folder,name):raise RuntimeError("existing_human_review_protected")
+            if _read_json(drive,folder,"segments.json",work)!=raw:
+                raise RuntimeError("gap_repair_original_changed")
+        protect()
+        q=raw["quality"]
+        # Existing persisted rows were structurally verified before publication.
+        rows,quality=repair(raw["segments"],float(q["duration_seconds"]),speech_evidence,task_id,q["source_sha256"])
+        candidate=deepcopy(raw)
+        candidate["segments"]=rows
+        candidate["quality"]={**q,**quality,"asr_profile":"gap-v1",
+                             "qa":{"version":"asr-gap-v1","approval":"structural_and_vad_checks_only",
+                                   "speech_coverage":quality["speech_coverage"],
+                                   "speech_coverage_with_tolerance":quality["speech_coverage_with_tolerance"]}}
+        draft=build_manual_draft(candidate,task_id,speech_evidence)
+        protect()
+        # Archive exact bytes of all three existing source artifacts before mutation.
+        # Deterministic archive names make an interrupted repair resumable.
+        backup_key=source_fingerprint(raw["segments"])[:20]
+        paths={}
+        for name in ("segments.json","zh-TW.txt","zh-TW.srt"):
+            item=find_file(drive,folder,name)
+            if not item:raise RuntimeError("gap_repair_original_artifact_missing")
+            local=Path(work)/("original-"+name)
+            download_drive_file(drive,item["id"],local)
+            if name=="segments.json" and json.loads(local.read_text(encoding="utf8"))!=raw:
+                raise RuntimeError("gap_repair_original_changed")
+            backup="asr-before-gap-"+backup_key+"-"+name
+            old=find_file(drive,folder,backup)
+            if old:
+                saved=Path(work)/("backup-"+name)
+                download_drive_file(drive,old["id"],saved)
+                # On retry sidecars may already contain repaired content.
+                if name=="segments.json" and saved.read_bytes()!=local.read_bytes():
+                    raise RuntimeError("gap_repair_backup_mismatch")
+            else:create_once(drive,folder,local,backup)
+            paths[name]=item
+        from gemini_source_runner import save_outputs
+        outputs=save_outputs(Path(work)/"repaired",task_id,raw["youtube_url"],rows,
+                             model=raw.get("model"),source=raw["transcript_source"],quality=candidate["quality"])
+        # Canonical JSON commits last; the old raw is preserved even on interrupted sidecar writes.
+        for key,name in (("txt","zh-TW.txt"),("srt","zh-TW.srt"),("json","segments.json")):
+            protect()
+            upload_or_replace_file(drive,folder,outputs[key],name,display_name=paths[name]["name"])
+        verified=_read_json(drive,folder,"segments.json",work)
+        if not isinstance(verified,dict) or verified.get("segments")!=rows or verified.get("quality")!=candidate["quality"]:
+            raise RuntimeError("gap_repair_readback_failed")
+        raw=verified
+        draft=build_manual_draft(raw,task_id,speech_evidence)
     existing=_read_json(drive,folder,"polish_report.json",work)
     if existing is not None:
         if not isinstance(existing,dict) or existing.get("source_sha256")!=draft["source_sha256"]:
