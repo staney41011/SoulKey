@@ -209,6 +209,43 @@ let zhFreshSegments = [];
 let zhReviewLoading = false;
 let zhReviewCachedPreview = false;
 let zhReviewTotal = 0;
+let zhLoadGeneration=0;
+let zhDriveLoad=null;
+function zhLoadCurrent(taskId,generation){
+  return currentView==="review" && String(selectedTaskId)===String(taskId) && generation===zhLoadGeneration;
+}
+function newZhDriveLoad(taskId,generation){
+  return {taskId:String(taskId),generation,next:0,total:null,count:null,revision:null,rows:[],complete:false};
+}
+function acceptZhDriveChunk(session,data){
+  const i=Number(data.chunk_index),total=Number(data.total_segments),count=Number(data.chunk_count);
+  if(!Number.isInteger(i)||i<0||!Number.isInteger(total)||total<1||
+     !Number.isInteger(count)||count<1||i>=count)throw Error("分批資料格式不正確");
+  if(i<session.next||session.complete)return false;
+  if(i!==session.next)throw Error("分批資料順序不一致");
+  const revision=String(data.review_revision||"");
+  if(session.total===null){session.total=total;session.count=count;session.revision=revision;}
+  if(total!==session.total||count!==session.count||revision!==session.revision)
+    throw Error("逐字稿版本已變更");
+  const rows=data.segments;
+  if(!Array.isArray(rows)||!rows.length||rows.length+session.rows.length>total||
+     !rows.every((r,j)=>Number(r.id)===session.rows.length+j &&
+       Number.isFinite(Number(r.start))&&Number.isFinite(Number(r.end))&&Number(r.end)>=Number(r.start)))
+    throw Error("逐字稿段落重複或缺漏");
+  if(Boolean(data.has_more)!==(i+1<count)||(!data.has_more&&session.rows.length+rows.length!==total))
+    throw Error("逐字稿分批數量不一致");
+  session.rows.push(...rows);
+  session.next++;
+  session.complete=!data.has_more;
+  return true;
+}
+function failZhLoad(message){
+  zhReviewLoading=false;
+  zhDriveLoad=null;
+  setZhRefreshButtonState(false);
+  setZhFinalizeEnabled(false);
+  setZhReviewLoadState(message,"error");
+}
 let zhDirtySegmentIds = new Set();
 let zhVisibleCount = ZH_RENDER_BATCH;
 let zhActiveFilter = "all";
@@ -943,6 +980,9 @@ function setZhRefreshButtonState(loading){
 
 async function loadZhReviewFromGithub(taskId,options={}){
   const retry=Number(options.retry||0);
+  const generation=options.generation??++zhLoadGeneration;
+  if(!zhLoadCurrent(taskId,generation))return;
+  zhDriveLoad=null;
   const maxRetries=20;
   zhReviewLoading=true;
   setZhFinalizeEnabled(false);
@@ -956,7 +996,9 @@ async function loadZhReviewFromGithub(taskId,options={}){
     let data;
     try{
       data=await fetchReviewPayload(taskId,"zh");
+      if(!zhLoadCurrent(taskId,generation))return;
     }catch(cacheError){
+      if(!zhLoadCurrent(taskId,generation))return;
       if(!reviewCacheSeedRequested.has(String(taskId))){
         const seeded=submitBridgePost({
           action:"review_cache_seed",task_id:String(taskId||"")
@@ -968,6 +1010,7 @@ async function loadZhReviewFromGithub(taskId,options={}){
       throw cacheError;
     }
 
+    if(!zhLoadCurrent(taskId,generation))return;
     const currentById=new Map(
       currentZhReviewAll.map(x=>[Number(x.id),x])
     );
@@ -996,7 +1039,7 @@ async function loadZhReviewFromGithub(taskId,options={}){
     zhActiveFilter="all";
     zhVisibleCount=ZH_RENDER_BATCH;
 
-    writeReviewCache({
+    if(zhReviewHasCompleteCoverage())writeReviewCache({
       task_id:taskId,
       kind:"zh",
       segments:incoming,
@@ -1022,11 +1065,12 @@ async function loadZhReviewFromGithub(taskId,options={}){
       }
     }
   }catch(err){
+    if(!zhLoadCurrent(taskId,generation))return;
     const isAbort=err && err.name==="AbortError";
 
     if(isAbort && retry<maxRetries){
       window.setTimeout(
-        ()=>loadZhReviewFromGithub(taskId,{retry:retry+1}),
+        ()=>{if(zhLoadCurrent(taskId,generation))loadZhReviewFromGithub(taskId,{retry:retry+1,generation});},
         700
       );
       return;
@@ -1074,13 +1118,21 @@ async function loadZhReviewFromGithub(taskId,options={}){
   }
 }
 
-function requestReviewData(taskId,kind,chunkIndex=0){
+function requestReviewData(taskId,kind,chunkIndex=0,generation=zhLoadGeneration){
+  if(kind==="zh"){
+    if(!zhLoadCurrent(taskId,generation))return false;
+    if(chunkIndex===0){
+      zhDriveLoad=newZhDriveLoad(taskId,generation);
+      zhReviewLoading=true;
+      setZhFinalizeEnabled(false);
+      setZhRefreshButtonState(true);
+    }else if(!zhDriveLoad||zhDriveLoad.generation!==generation||
+      zhDriveLoad.next!==chunkIndex||zhDriveLoad.complete)return false;
+  }
   startReviewTimer(taskId,kind,chunkIndex);
   return jsonpBridgeRequest({
-    action:"review_load",
-    task_id:taskId,
-    kind,
-    chunk_index:chunkIndex
+    action:"review_load",task_id:taskId,kind,chunk_index:chunkIndex,
+    ...(kind==="zh"?{client_review_generation:generation}:{})
   });
 }
 function quickReviewUrl(task,step=""){
@@ -2798,6 +2850,8 @@ function openTaskReview(taskId){
   document.getElementById("current-time").textContent="--:--";
   setZhFinalizeEnabled(false);
   zhFreshSegments=[];
+  zhDriveLoad=null;
+  ++zhLoadGeneration;
   zhReviewLoading=true;
   zhReviewTotal=0;
   zhDirtySegmentIds=new Set();
@@ -4976,11 +5030,23 @@ function jsonpBridgeRequest(fields){
       ttsShareLinksFailed(shareTask,"回傳的課程不一致");
       return;
     }
+    // Attach local request identity, not server-supplied or cached identity.
+    if(action==="review_load"&&fields.kind==="zh"){
+      if(!zhLoadCurrent(fields.task_id,fields.client_review_generation))return;
+      if(!data||typeof data!=="object")return failZhLoad("中央回傳資料無效，請重新抓取");
+      data={...data,client_review_generation:fields.client_review_generation,
+        task_id:data.task_id||fields.task_id,kind:data.kind||fields.kind};
+    }
     window.dispatchEvent(new MessageEvent("message",{data}));
   };
 
   const fail=(reason)=>{
     if(!cleanup()) return;
+    if(action==="review_load"&&fields.kind==="zh"){
+      if(zhLoadCurrent(fields.task_id,fields.client_review_generation))
+        failZhLoad("逐字稿讀取失敗："+reason);
+      return;
+    }
     const syncState=document.getElementById("status-sync-state");
     const syncText=document.getElementById("status-sync-text");
     if(syncState){
@@ -5342,11 +5408,15 @@ window.addEventListener("message",event=>{
     // Never display, cache or later finalize content for the wrong task.
     if(!selectedTaskId ||
        String(data.task_id||"")!==String(selectedTaskId)) return;
+    if(data.kind==="zh"&&(!zhDriveLoad||
+       !zhLoadCurrent(data.task_id,data.client_review_generation)||
+       zhDriveLoad.generation!==data.client_review_generation))return;
     const chunkIndex=Number(data.chunk_index||0);
     const browserElapsed=reviewElapsedMs(data.task_id,data.kind,chunkIndex);
     if(!data.ok){
       if(data.kind==="zh"){
         zhReviewLoading=false;
+        zhDriveLoad=null;
         setZhRefreshButtonState(false);
         setZhFinalizeEnabled(false);
         const isMissing=String(data.error||"")==="review_files_missing";
@@ -5389,17 +5459,17 @@ window.addEventListener("message",event=>{
         alert("讀取人工校正資料失敗："+(data.message || data.error || "未知錯誤"));
       }
     }else if(data.kind==="zh"){
-      const incoming=Array.isArray(data.segments) ? data.segments : [];
-      if(chunkIndex===0){
-        zhFreshSegments=[];
-        zhReviewTotal=Number(data.total_segments||incoming.length);
+      const session=zhDriveLoad;
+      try{
+        if(!acceptZhDriveChunk(session,data))return;
+      }catch(error){
+        failZhLoad(error.message+"；請重新抓取");
+        return;
       }
-      zhFreshSegments.push(...incoming);
-
-      if(!zhReviewCachedPreview){
-        // Render accumulated segments, not just the newest 50-row chunk.
-        renderSegments(zhFreshSegments);
-      }
+      zhFreshSegments=session.rows.slice();
+      zhReviewTotal=session.total;
+      // Do not replace an editable cached draft with a partial response.
+      // Publish the complete, validated list in one operation below.
 
       const loaded=zhFreshSegments.length;
       const total=zhReviewTotal || loaded;
@@ -5412,7 +5482,11 @@ window.addEventListener("message",event=>{
 
       if(data.has_more){
         window.setTimeout(
-          ()=>requestReviewData(data.task_id,"zh",chunkIndex+1),
+          ()=>{
+            if(zhDriveLoad===session&&zhLoadCurrent(data.task_id,session.generation))
+              if(!requestReviewData(data.task_id,"zh",chunkIndex+1,session.generation))
+                failZhLoad("無法取得下一批逐字稿，請重新抓取");
+          },
           30
         );
       }else{
@@ -5420,7 +5494,10 @@ window.addEventListener("message",event=>{
         const merged=zhFreshSegments.map(x=>{
           const id=Number(x.id);
           if(zhDirtySegmentIds.has(id) && currentById.has(id)){
-            return {...x,text:currentById.get(id).text};
+            const old=currentById.get(id);
+            // Preserve only edits on the same original interval and source text.
+            if(Number(old.start)===Number(x.start)&&Number(old.end)===Number(x.end)&&String(old.raw??"")===String(x.raw??""))
+              return {...x,text:old.text,confirmed:old.confirmed===true,en_text:old.en_text,en_confirmed:old.en_confirmed===true};
           }
           return x;
         });
@@ -5441,6 +5518,7 @@ window.addEventListener("message",event=>{
 
         zhReviewCachedPreview=false;
         zhReviewLoading=false;
+        setZhRefreshButtonState(false);
         const complete=zhReviewHasCompleteCoverage();
         setZhFinalizeEnabled(complete);
         setZhReviewLoadState(
@@ -5627,7 +5705,7 @@ window.addEventListener("message",event=>{
     const id=String(data.task_id||"");
     if(data.ok){
       invalidateReviewFetch(id,"zh");
-      if(selectedTaskId===id && currentView==="review"){
+      if(selectedTaskId===id && currentView==="review"&&!zhReviewLoading&&!zhDirtySegmentIds.size&& !zhReviewHasCompleteCoverage()){
         loadZhReviewFromGithub(id);
       }
     }else if(selectedTaskId===id && currentView==="review"){

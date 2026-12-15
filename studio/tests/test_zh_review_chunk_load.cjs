@@ -1,0 +1,28 @@
+"use strict";
+const assert=require("node:assert/strict"),fs=require("fs"),vm=require("vm"),path=require("path");
+const source=fs.readFileSync(path.join(__dirname,"../app-20260923-48.js"),"utf8");
+const begin=source.indexOf("let zhLoadGeneration=0;"),end=source.indexOf("function failZhLoad(",begin);
+const ctx=vm.createContext({currentView:"review",selectedTaskId:"P266-L04"});
+vm.runInContext(source.slice(begin,end),ctx);
+const session=ctx.newZhDriveLoad("P266-L04",1);
+const chunk=(i,total=443,count=9,revision="")=>({chunk_index:i,total_segments:total,chunk_count:count,review_revision:revision,has_more:i+1<count,segments:Array.from({length:Math.min(50,total-i*50)},(_,j)=>({id:i*50+j,start:i*50+j,end:i*50+j+1,text:"test"}))});
+for(let i=0;i<9;i++){assert.equal(ctx.acceptZhDriveChunk(session,chunk(i)),true);assert.equal(ctx.acceptZhDriveChunk(session,chunk(i)),false);}
+assert.equal(session.rows.length,443);assert.equal(session.complete,true);
+assert.deepEqual(Array.from(session.rows,x=>x.id),Array.from({length:443},(_,i)=>i));
+const stale=ctx.newZhDriveLoad("P266-L04",1);
+ctx.acceptZhDriveChunk(stale,chunk(0));
+assert.throws(()=>ctx.acceptZhDriveChunk(stale,chunk(2)),/順序/);
+assert.throws(()=>ctx.acceptZhDriveChunk(stale,chunk(1,405,9)),/版本/);
+assert.throws(()=>ctx.acceptZhDriveChunk(stale,chunk(1,443,9,"changed")),/版本/);
+let bad=chunk(1);bad.segments[0].id=49;
+assert.throws(()=>ctx.acceptZhDriveChunk(stale,bad),/重複/);
+assert.equal(stale.rows.length,50);
+vm.runInContext("zhLoadGeneration=2",ctx);
+assert.equal(ctx.zhLoadCurrent("P266-L04",1),false);
+assert.equal(ctx.zhLoadCurrent("P266-L04",2),true);
+assert.equal(ctx.zhLoadCurrent("P266-L03",2),false);
+ctx.currentView="dashboard";
+assert.equal(ctx.zhLoadCurrent("P266-L04",2),false);
+assert(source.includes("!zhReviewLoading&&!zhDirtySegmentIds.size"));
+assert(source.includes("client_review_generation:fields.client_review_generation"));
+console.log("ZH_REVIEW_GENERATION_AND_443_SEGMENT_DUPLICATE_REGRESSION_OK");

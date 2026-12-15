@@ -150,13 +150,14 @@ jobs:
         run: |
           node studio/tests/test_status_batch_all_periods.cjs
           node studio/tests/test_truthful_progress.cjs
+          node studio/tests/test_zh_review_chunk_load.cjs
       - name: Confirm HTML cache-bust deploys corrected script
         run: |
           python - <<'PY'
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261215-real-progress" in html
+          assert "app-20260923-48.js?v=20261215-review-load-v3" in html
           assert "native-pipeline.js?v=20261215-real-progress" in html
           assert "tts-share-message.js?v=20261213-verified-share" in html
           assert "id=\"tts-share-copy\"" in html
