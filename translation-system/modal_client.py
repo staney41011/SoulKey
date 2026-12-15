@@ -35,14 +35,17 @@ def check_budget(modal):
     if s.billed_cost>Decimal("0") or s.metered_cost>Decimal("10"):
         raise RuntimeError("modal_budget_guard_stop")
 
-def stage_and_transcribe(task_id,wav,glossary,output_dir):
+def stage_and_transcribe(task_id,wav,glossary,output_dir,profile="primary"):
+    if profile not in ("primary","independent-v1"):
+        raise ValueError("invalid_asr_profile")
     import modal
     wav=Path(wav)
     duration,digest=validate_input(task_id,wav)
     check_budget(modal)
     v=modal.Volume.from_name(VOLUME)
     rel=f"/pilot-input/{task_id}/{digest}.wav"
-    expected=f"/models/pilot-output/{task_id}/{digest}"
+    directory="pilot-output" if profile=="primary" else "repair-output-v1"
+    expected=f"/models/{directory}/{task_id}/{digest}"
     prefix=expected.removeprefix("/models")
     from modal.exception import NotFoundError
     try:
@@ -59,7 +62,8 @@ def stage_and_transcribe(task_id,wav,glossary,output_dir):
         saved_meta=None
     if saved_meta is not None:
         if (saved_meta.get("source_sha256")!=digest or saved_meta.get("task_id")!=task_id
-                or saved_meta.get("model_revision")!=REV):
+                or saved_meta.get("model_revision")!=REV
+                or saved_meta.get("profile","primary")!=profile):
             raise RuntimeError("modal_provenance_mismatch")
         print("[MODAL CACHE] verified source digest; reuse saved output without GPU invocation",flush=True)
     else:
@@ -72,7 +76,8 @@ def stage_and_transcribe(task_id,wav,glossary,output_dir):
                 raise RuntimeError("existing_staged_source_digest_mismatch")
         check_budget(modal)
         f=modal.Function.from_name(APP,"transcribe_staged_audio")
-        result=f.remote(task_id,digest,list(glossary)[:80])
+        result=(f.remote(task_id,digest,list(glossary)[:80]) if profile=="primary"
+                else f.remote(task_id,digest,list(glossary)[:80],profile))
         if not result.get("ok") or result.get("task_id")!=task_id or result.get("path")!=expected:
             raise RuntimeError("modal_result_identity_mismatch")
     out=Path(output_dir)
@@ -84,7 +89,8 @@ def stage_and_transcribe(task_id,wav,glossary,output_dir):
         if not data: raise RuntimeError("modal_empty_artifact")
         dest.write_bytes(data)
     meta=json.loads((out/"provenance.json").read_text())
-    if meta.get("source_sha256")!=digest or meta.get("task_id")!=task_id or meta.get("model_revision")!=REV:
+    if (meta.get("source_sha256")!=digest or meta.get("task_id")!=task_id or meta.get("model_revision")!=REV
+            or meta.get("profile","primary")!=profile):
         raise RuntimeError("modal_provenance_mismatch")
     data=json.loads((out/"segments.json").read_text())
     if abs(float(data.get("duration") or 0)-duration)>1:
