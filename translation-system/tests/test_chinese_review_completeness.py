@@ -41,7 +41,8 @@ class ChineseReviewCompletenessTests(unittest.TestCase):
 
     def test_frontend_renders_merged_chunks_and_blocks_incomplete_final(self):
         script = (ROOT / "studio" / "app-20260923-48.js").read_text(encoding="utf-8")
-        self.assertIn("renderSegments(zhFreshSegments)", script)
+        self.assertIn("acceptZhDriveChunk(session,data)", script)
+        self.assertNotIn("renderSegments(zhFreshSegments)", script)
         self.assertIn("renderSegments(merged);", script)
         self.assertIn("zhReviewHasCompleteCoverage()", script)
         self.assertIn("setZhFinalizeEnabled(complete)", script)

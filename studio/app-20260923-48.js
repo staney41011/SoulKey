@@ -5034,6 +5034,7 @@ function jsonpBridgeRequest(fields){
     if(action==="review_load"&&fields.kind==="zh"){
       if(!zhLoadCurrent(fields.task_id,fields.client_review_generation))return;
       if(!data||typeof data!=="object")return failZhLoad("中央回傳資料無效，請重新抓取");
+      if(data.type!=="review_data")return failZhLoad("中央逐字稿讀取失敗，請重新抓取");
       data={...data,client_review_generation:fields.client_review_generation,
         task_id:data.task_id||fields.task_id,kind:data.kind||fields.kind};
     }
