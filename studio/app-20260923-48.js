@@ -661,6 +661,13 @@ function remoteStatusText(status){
 
 // Worker progress values (1/95/100) are lifecycle markers, not measured
 // audio coverage. Only native verified counts may be presented as percentages.
+function measuredEnglishDraftProgress(item){
+  const match=String(item?.message||"").match(/^英文草稿已儲存 (\d+)\/(\d+) 段；模型=([^；]+)；尚待人工定稿$/);
+  if(!match)return "";
+  const n=Number(match[1]),total=Number(match[2]);
+  if(!Number.isSafeInteger(n)||!Number.isSafeInteger(total)||total<1||n<0||n>total)return "";
+  return "英文草稿 "+n+"/"+total+" 段（"+Math.floor(n/total*100)+"%）・"+match[3]+(n===total?"；正在完成交付":"");
+}
 function remoteStageDisplay(item){
   if(!item)return "尚未取得中央進度";
   const reason=remoteErrorReason(item);
@@ -668,7 +675,7 @@ function remoteStageDisplay(item){
   if(item.status==="error"&&/source_video_metadata_mismatch|verified_video_duration_unavailable|invalid_source_video_id/i.test(reason+" "+message))
     return "影片來源驗證失敗";
   if(item.status==="needs_review")return "待人工確認（非正式完成）";
-  if(item.status==="running")return "雲端處理中（無實測百分比）";
+  if(item.status==="running")return measuredEnglishDraftProgress(item)||"雲端處理中（無實測百分比）";
   if(item.status==="queued")return "已排隊，尚未確認開始";
   return remoteStatusText(item.status);
 }
@@ -3963,8 +3970,9 @@ async function waitForAiEnglishTranslation(taskId,button,statusEl){
         return;
       }
       if(remote?.status==="running"){
-        statusEl.textContent="英文稿處理中（尚無實測百分比）"+
-          (remote.message?"："+remote.message:"");
+        const measured=measuredEnglishDraftProgress(remote);
+        const message=String(remote.message||"").replace(/^Gemini en 執行中$/,"舊版英文 AI 草稿工作執行中");
+        statusEl.textContent=measured||("英文稿處理中（尚無實測百分比）"+(message?"："+message:""));
       }else{
         statusEl.textContent=remote?.status==="delayed"?"等待服務恢復，中央任務尚未完成。":"已送出，等待中央工作佇列；請勿重複送出。";
       }
@@ -4035,7 +4043,7 @@ function showNoEnglishCcFallback(taskId){
   list.innerHTML=
     '<div class="empty">'+
       '<b>目前尚未取得可用英文字幕。</b>'+
-      '<br><br>補抓會優先使用原影片 CC；若仍無法取得，系統會在中央驗證通過後以中文 Final 產生英文 AI 草稿。'+
+      '<br><br>優先擷取原生英文 CC；若未取得，請確認是否改用中文 Final 產生英文 AI 草稿。'+
       '英文草稿仍須人工校正，不會自動定稿。'+
       '<br><br>'+
       '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">'+

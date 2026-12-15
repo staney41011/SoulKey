@@ -8,6 +8,10 @@ assert.equal(ctx.remoteStageDisplay({status:"running",progress:"1"}),"雲端處�
 assert.equal(ctx.remoteStageDisplay({status:"needs_review",progress:"95"}),"待人工確認（非正式完成）");
 assert.equal(ctx.remoteStageDisplay({status:"error",progress:"100",message:"source_video_metadata_mismatch"}),"影片來源驗證失敗");
 assert.equal(ctx.remoteStageDisplay({status:"queued",progress:"0"}),"已排隊，尚未確認開始");
+assert.equal(ctx.measuredEnglishDraftProgress({message:"英文草稿已儲存 216/405 段；模型=gemma-4-26b-a4b-it；尚待人工定稿"}),"英文草稿 216/405 段（53%）・gemma-4-26b-a4b-it");
+assert.equal(ctx.measuredEnglishDraftProgress({message:"英文草稿已儲存 406/405 段；模型=gemma-4；尚待人工定稿"}),"");
+assert.equal(ctx.measuredEnglishDraftProgress({message:"Gemini en 執行中",progress:"5"}),"");
+assert.match(ctx.measuredEnglishDraftProgress({message:"英文草稿已儲存 405/405 段；模型=gemma-4；尚待人工定稿"}),/正在完成交付/);
 const src=fs.readFileSync(path.join(__dirname,"../native-pipeline.js"),"utf8");
 const listeners={},timers=[],requests=[];
 const elements=Object.fromEntries(["native-period-overview","native-period-rows","native-period-count","native-period-blockers","native-period-refresh","native-metric-checked"].map(k=>[k,{innerHTML:"",textContent:"",hidden:false}]));

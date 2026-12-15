@@ -575,7 +575,7 @@ def stage_vernacular(client, drive, sheets, task, folders, glossary_rows, workdi
     return "Gemma 4 白話文完成；待人工白話文定稿"
 
 
-def stage_en(client, drive, sheets, task, folders, glossary_rows, workdir):
+def stage_en(client, drive, sheets, task, folders, glossary_rows, workdir, *, run_id=None):
     # The human-approved Chinese lecture manuscript is authoritative when
     # English CC is unavailable. Vernacular Final is only a secondary source.
     candidates = [
@@ -652,6 +652,15 @@ def stage_en(client, drive, sheets, task, folders, glossary_rows, workdir):
             display_name=formal_drive_name(task, checkpoint_name),
         )
         print(f"[GEMMA-CHECKPOINT] Persisted {len(completed)}/{total}", flush=True)
+        # The checkpoint was successfully written to Drive. Report measured
+        # segment counts, not a guessed lifecycle percentage.
+        if run_id and total > 0:
+            try:
+                mark_running(task["task_id"], "en", sheets=sheets, run_id=run_id,
+                    message=f"英文草稿已儲存 {len(completed)}/{total} 段；模型={client.text_model}；尚待人工定稿",
+                    progress=min(99, len(completed)*100//total))
+            except Exception as exc:
+                print("[CHECKPOINT STATUS] status update unavailable: "+type(exc).__name__,flush=True)
 
     rows = transform_segments(
         client, source_segments, glossary_rows, "en",
@@ -756,7 +765,7 @@ def main():
             )
         else:
             message = stage_en(
-                client, drive, sheets, task, folders, glossary_rows, workdir
+                client, drive, sheets, task, folders, glossary_rows, workdir, run_id=run_id
             )
 
         mark_done(

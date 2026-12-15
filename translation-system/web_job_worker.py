@@ -1193,36 +1193,9 @@ def main():
                 cc_obtained = run_english_cc_attempts(
                     cmd, run, prepare_cc_providers, refresh_cc_runtime)
             if not cc_obtained:
-                # Only the explicit caption-unavailable exit can trigger AI.
-                # No fallback on a network/Drive write failure or a killed worker.
-                from config import SPREADSHEET_ID, TASK_SHEET_RANGE
-                from google_io import build_google_services, read_values, find_file
-                from lesson_paths import resolve_lesson_folders
-                refreshed = fetch_runtime(args.bridge_url, args.runtime_nonce)
-                if (refreshed.get("task_id") != args.task_id or refreshed.get("stage") != "en" or
-                        not refreshed.get("google_access_token") or not refreshed.get("gemini_api_key")):
-                    raise RuntimeError("中央未確認有效授權；停止 AI 備援")
-                os.environ["GOOGLE_ACCESS_TOKEN"] = str(refreshed["google_access_token"])
-                os.environ["GEMINI_API_KEY"] = str(refreshed["gemini_api_key"])
-                drive, sheets = build_google_services()
-                matching = [r for r in read_values(sheets, SPREADSHEET_ID, TASK_SHEET_RANGE)
-                            if r and str(r[0]).strip() == args.task_id]
-                if len(matching) != 1:
-                    raise RuntimeError("中央任務不唯一；停止 AI 備援")
-                row = matching[0]
-                if len(row) < 9 or str(row[8]).strip() != "完成":
-                    raise RuntimeError("尚未完成中文人工定稿；停止 AI 備援")
-                folders = resolve_lesson_folders(drive, sheets, int(row[1]), str(row[2]))
-                if any(find_file(drive, folders["translation"], name) for name in
-                       ("en.final.json", "en.review.draft.json")):
-                    raise RuntimeError("已有英文人工修改；保留現有版本，不自動覆寫")
-                if not find_file(drive, folders["transcript"], "zh-TW.final.json"):
-                    raise RuntimeError("找不到中文人工定稿；停止 AI 備援")
-                verify_asr_source_revision()
-                report(args.bridge_url, args.runtime_nonce, "running",
-                       "本次未取得英文 CC；改用已核對的中文 Final 產生英文 AI 草稿，仍需人工校正")
-                run([sys.executable, str(system_dir / "gemini_text_production_runner.py"),
-                     "--task-id", args.task_id, "--stage", "en"])
+                # CC retrieval is a distinct user action. An unavailable native
+                # track never authorizes AI translation.
+                raise RuntimeError("本次未取得英文 CC；請重新抓取或手動選擇 AI 英文草稿")
             cmd = None
         if cmd:
             run(cmd)

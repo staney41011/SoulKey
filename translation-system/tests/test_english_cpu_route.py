@@ -21,7 +21,11 @@ class EnglishCpuRoute(unittest.TestCase):
         self.assertIn("return 42",cc)
         self.assertIn('if cmd and args.stage == "en" and args.lang == "cc-refresh":',w)
         self.assertIn('if exc.returncode != 42:',w)
-        self.assertIn('("en.final.json", "en.review.draft.json")',w)
+        branch=w.split("        if cmd and args.stage == \"en\" and args.lang == \"cc-refresh\":",1)[1].split("        if cmd:",1)[0]
+        self.assertIn("if not cc_obtained:",branch)
+        self.assertIn("請重新抓取或手動選擇 AI 英文草稿",branch)
+        self.assertNotIn("gemini_text_production_runner.py",branch)
+        self.assertNotIn("GEMINI_API_KEY",branch.split("if not cc_obtained:",1)[1])
         self.assertIn('refreshed = fetch_runtime(args.bridge_url, args.runtime_nonce)',w)
         self.assertIn('verify_asr_source_revision()',w)
     def test_cc_attempts_fail_closed(self):
