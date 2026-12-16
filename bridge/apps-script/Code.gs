@@ -7655,7 +7655,7 @@ function soulkeyHasActiveEnglish_(taskId){
 function soulkeyInvalidateEnglishSource_(taskId,folders,archive){
   const message="中文來源已變更；舊英文稿已封存，須重新擷取或人工選擇 AI 英譯";
   const sheet=getSheetByName_(TASK_SHEET_NAME),row=taskInfo_(taskId).row;
-  sheet.getRange(row,10).setValue("待重新翻譯");
+  sheet.getRange(row,10).setValue("未開始");
   ["en","en-review","multi","tts"].forEach(function(stage){
     appendExecutionStatus_(taskId,stage,"stale","source-revision-"+Date.now(),"",message,
       "",nowText_(),"upstream_changed",message,"","");
@@ -7679,7 +7679,17 @@ function soulkeyImportModalPolishP266L03_(p){
   const props=PropertiesService.getScriptProperties();
   try{
     if(props.getProperty(key)==="done")return {ok:true,task_id:id,duplicate:true};
-    if(props.getProperty(key))throw new Error("previous_import_requires_inspection");
+    // Only the verified empty archive from the first attempt is eligible.
+    // All other incomplete imports remain blocked for manual inspection.
+    const previous=props.getProperty(key);
+    let retryArchive=null;
+    if(previous){
+      if(previous!=="started:1Bwux-Ql-QnZE382B_x5aRUN-COLimfiT")
+        throw new Error("previous_import_requires_inspection");
+      retryArchive=DriveApp.getFolderById("1Bwux-Ql-QnZE382B_x5aRUN-COLimfiT");
+      if(retryArchive.getFiles().hasNext()||retryArchive.getFolders().hasNext())
+        throw new Error("previous_import_requires_inspection");
+    }
     if(soulkeyHasActiveEnglish_(id))throw new Error("active_downstream_work");
     const task=taskInfo_(id),folders=lessonFolders_(id);
     if(task.course_uid!=="SKC-000052")throw new Error("course_identity_mismatch");
@@ -7702,7 +7712,7 @@ function soulkeyImportModalPolishP266L03_(p){
            typeof x.text==="string"&&!!x.text.trim();})||
        c.filter(function(x,i){return x.text!==rows[i].text;}).length!==67)
       throw new Error("source_or_candidate_mismatch");
-    const archive=folders.transcript.createFolder("Modal校稿導入前備份-49745660494-"+Date.now());
+    const archive=retryArchive||folders.transcript.createFolder("Modal校稿導入前備份-49745660494-"+Date.now());
     props.setProperty(key,"started:"+archive.getId());
     const countEn=soulkeyInvalidateEnglishSource_(id,folders,archive);
     const countZh=soulkeyArchiveCanonical_(folders.transcript,[
@@ -7723,7 +7733,7 @@ function soulkeyImportModalPolishP266L03_(p){
     props.deleteProperty("SOULKEY_ZH_EDIT_STARTED_"+id);
     props.setProperty(chineseReviewCacheRevisionKey_(id,"PENDING"),new Date().toISOString());
     const sheet=getSheetByName_(TASK_SHEET_NAME);
-    sheet.getRange(task.row,9).setValue("待人工定稿");
+    sheet.getRange(task.row,9).setValue("待人工確認");
     sheet.getRange(task.row,19).setValue(nowText_());
     sheet.getRange(task.row,20).setValue("Modal Gemma 4 校稿完成405段、建議修正67段；待人工中文定稿；舊英文已封存");
     appendExecutionStatus_(id,"zh","needs_review","modal-49745660494",100,
