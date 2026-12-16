@@ -1,0 +1,34 @@
+name: SoulKey P266-L03 Modal polish import (one-time)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-p266-l03-modal-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      AUDIO_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+      PRIVATE_CANDIDATE: ${{ secrets.SOULKEY_P266L03_MODAL_CANDIDATE }}
+      BRIDGE_URL: https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec
+    steps:
+      - name: Validate candidate and request signed import
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import base64,gzip,json,os,pathlib
+          raw=gzip.decompress(base64.b64decode(os.environ["PRIVATE_CANDIDATE"],validate=True))
+          x=json.loads(raw)
+          assert x["task_id"]=="P266-L03" and len(x["segments"])==405 and x["changed_count"]==67
+          pathlib.Path("/tmp/candidate.b64").write_bytes(base64.b64encode(raw))
+          PY
+          curl -fsSL --max-time 180 --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=import_modal_polish_p266l03" --data-urlencode "native_sheets_task=P266-L03" --data-urlencode "candidate_b64@/tmp/candidate.b64" "$BRIDGE_URL" -o /tmp/result.json
+          python - <<'PY'
+          import json
+          x=json.load(open("/tmp/result.json"))
+          print(json.dumps(x,ensure_ascii=False))
+          assert x.get("ok") and x.get("task_id")=="P266-L03"
+          PY

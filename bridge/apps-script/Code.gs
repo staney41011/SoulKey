@@ -113,6 +113,9 @@ function doPost(e) {
       // reconciliation key. Never expose the ScriptApp trigger controls publicly.
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
+      if(nativeSheetsAction==="import_modal_polish_p266l03"){
+        return json_(soulkeyImportModalPolishP266L03_(e.parameter||{}));
+      }
       if(nativeSheetsAction==="source_repair_p265l04"){
         if(String(e.parameter.native_sheets_task||"")!=="P265-L04")return json_({ok:false,reason:"outside_incident_scope"});
         const mode=String(e.parameter.repair_mode||"");
@@ -733,6 +736,12 @@ function doPost(e) {
       }
 
       const registeredTask=readTasks_().find(function(x){return x.id===taskId;});
+      if(stage==="en" && registeredTask && Number(registeredTask.period)>=266 &&
+         !readJsonFile_(lessonFolders_(taskId).transcript,"zh-TW.final.json")){
+        return postMessage_({source:"soulkey-bridge",type:"run_stage",ok:false,
+          error:"chinese_final_missing",task_id:taskId,stage:stage,message:"請先完成中文人工定稿。"});
+      }
+
       if(registeredTask && Number(registeredTask.period)>=261 &&
          ["multi","tts","sheet_qa","pilot_tts","finish"].indexOf(stage)>=0){
         return postMessage_({
@@ -2368,6 +2377,13 @@ function reviewEnglishDraftSave_(taskId, payloadJson) {
     lock.waitLock(20000);
     locked=true;
     const folders=lessonFolders_(normalizedTaskId);
+    if(Number((normalizedTaskId.match(/^P(\d+)-/)||[])[1])>=266){
+      const latest=readLatestStatuses_([normalizedTaskId]);
+      const stages=(latest[normalizedTaskId]||{}).stages||{};
+      if(!readJsonFile_(folders.transcript,"zh-TW.final.json")||
+         (stages.en&&["stale","queued","running"].includes(stages.en.status)))
+        throw new Error("english_source_stale");
+    }
     // One independent durable map of human-confirmed paragraphs.
     // Do NOT require en.json/en.final.json/en.review.draft.json to exist.
     const stored=readJsonFile_(folders.translation,"en.review.edits.json")||{};
@@ -6735,6 +6751,26 @@ function saveReview_(taskId, kind, segments, learnedTerms) {
     });
   }
 
+  // For modern lessons, a changed Chinese Final must retire every prior
+  // English artifact, including an unfinished draft, before a new revision.
+  if(kind==="zh" && Number((taskId.match(/^P(\d+)-/)||[])[1])>=266){
+    const previous=readJsonFile_(folders.transcript,"zh-TW.final.json");
+    if(previous && Array.isArray(previous.segments) &&
+       JSON.stringify(previous.segments.map(function(x){return [x.id,x.start,x.end,x.text];}))!==
+       JSON.stringify(normalized.map(function(x){return [x.id,x.start,x.end,x.text];}))){
+      if(soulkeyHasActiveEnglish_(taskId))return {ok:false,error:"active_downstream_work",
+        message:"英文或下游工作仍在執行，請先確認完成再更新中文定稿。"};
+      const archive=folders.transcript.createFolder("中文來源更新前備份-"+Date.now());
+      soulkeyInvalidateEnglishSource_(taskId,folders,archive);
+    }
+  }
+  if(kind==="en" && Number((taskId.match(/^P(\d+)-/)||[])[1])>=266){
+    const zh=readJsonFile_(folders.transcript,"zh-TW.final.json");
+    const latest=readLatestStatuses_([taskId]);
+    const en=(latest[taskId]||{}).stages||{};
+    if(!zh || (en.en&&["stale","queued","running"].includes(en.en.status)))
+      return {ok:false,error:"english_source_stale",message:"中文來源已變更；請先完成中文定稿及新版英譯。"};
+  }
   const finalizedAt=new Date().toISOString();
   const payload = JSON.stringify({
     language: language,
@@ -7587,4 +7623,117 @@ function soulkeyRepairP265L04_(apply){
     out.reason="archived_and_dispatched";out.workflow_run_id=p.workflow_run_id;
   }
   return out;
+}
+
+/** Archive superseded files without deletion, and evict canonical ID cache. */
+function soulkeyArchiveCanonical_(folder,names,archive){
+  const cache=CacheService.getScriptCache(), moved=[];
+  names.forEach(function(name){
+    const id=cachedFileId_(folder,name);
+    if(!id)return;
+    const file=DriveApp.getFileById(id);
+    if(file.isTrashed()||!file.getParents().hasNext())throw new Error("invalid_archive_source");
+    const parents=file.getParents();let belongs=false;
+    while(parents.hasNext())if(parents.next().getId()===folder.getId())belongs=true;
+    if(!belongs)throw new Error("archive_source_not_in_folder");
+    moved.push({name:name,file:file});
+  });
+  moved.forEach(function(x){x.file.makeCopy(x.file.getName(),archive);});
+  moved.forEach(function(x){
+    x.file.moveTo(archive);
+    cache.remove("file-id-v2:"+folder.getId()+":"+x.name);
+  });
+  return moved.length;
+}
+function soulkeyHasActiveEnglish_(taskId){
+  const latest=readLatestStatuses_([taskId]);
+  const stages=(latest[taskId]||{}).stages||{};
+  return ["en","en-review","multi","tts","sheet_qa","pilot_tts"].some(function(k){
+    return stages[k]&&["queued","running"].indexOf(stages[k].status)>=0;
+  });
+}
+function soulkeyInvalidateEnglishSource_(taskId,folders,archive){
+  const message="中文來源已變更；舊英文稿已封存，須重新擷取或人工選擇 AI 英譯";
+  const sheet=getSheetByName_(TASK_SHEET_NAME),row=taskInfo_(taskId).row;
+  sheet.getRange(row,10).setValue("待重新翻譯");
+  ["en","en-review","multi","tts"].forEach(function(stage){
+    appendExecutionStatus_(taskId,stage,"stale","source-revision-"+Date.now(),"",message,
+      "",nowText_(),"upstream_changed",message,"","");
+  });
+  skShareInvalidate_(taskId);
+  const result=publishEnglishReviewCachePayload_(taskId,{
+    version:5,task_id:taskId,generated_at:new Date().toISOString(),
+    stale:true,total_segments:0,segments:[]
+  });
+  if(!result.ok)throw new Error("english_cache_invalidation_failed");
+  return soulkeyArchiveCanonical_(folders.translation,[
+    "en.json","en.txt","en.srt","en.translation_checkpoint.json",
+    "en.review.draft.json","en.review.edits.json","en.final.json","en.final.txt","en.final.srt"
+  ],archive);
+}
+function soulkeyImportModalPolishP266L03_(p){
+  const id="P266-L03", key="SOULKEY_MODAL_POLISH_IMPORT_49745660494";
+  if(String(p.native_sheets_task||"")!==id)return {ok:false,reason:"outside_incident_scope"};
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(10000))return {ok:false,reason:"busy"};
+  const props=PropertiesService.getScriptProperties();
+  try{
+    if(props.getProperty(key)==="done")return {ok:true,task_id:id,duplicate:true};
+    if(props.getProperty(key))throw new Error("previous_import_requires_inspection");
+    if(soulkeyHasActiveEnglish_(id))throw new Error("active_downstream_work");
+    const task=taskInfo_(id),folders=lessonFolders_(id);
+    if(task.course_uid!=="SKC-000052")throw new Error("course_identity_mismatch");
+    const raw=readJsonFile_(folders.transcript,"segments.json"), old=readJsonFile_(folders.transcript,"zh-TW.final.json");
+    const oldReport=readJsonFile_(folders.transcript,"polish_report.json");
+    const candidate=JSON.parse(Utilities.newBlob(Utilities.base64Decode(String(p.candidate_b64||""))).getDataAsString("UTF-8"));
+    const rows=raw&&raw.segments, c=candidate.segments;
+    if(!raw||!old||!oldReport||!Array.isArray(rows)||rows.length!==405||
+       !Array.isArray(old.segments)||old.segments.length!==405||
+       !Array.isArray(c)||c.length!==405||
+       candidate.task_id!==id||candidate.status!=="candidate_pending_human_review"||
+       candidate.model!=="google/gemma-4-26B-A4B-it"||
+       candidate.revision!=="47b6801b24d15ff9bcd8c96dfaea0be9ed3a0301"||
+       candidate.source_audio_sha256!==raw.quality.source_sha256||
+       candidate.source_file_id!==cachedFileId_(folders.transcript,"segments.json")||
+       old.finalized_at!=="2026-12-15T13:48:40.651Z"||
+       !c.every(function(x,i){const a=rows[i],b=old.segments[i];
+         return x.id===i&&a.id===i&&b.id===i&&x.start===a.start&&x.end===a.end&&
+           b.start===a.start&&b.end===a.end&&x.source_text===a.text&&b.text===a.text&&
+           typeof x.text==="string"&&!!x.text.trim();})||
+       c.filter(function(x,i){return x.text!==rows[i].text;}).length!==67)
+      throw new Error("source_or_candidate_mismatch");
+    const archive=folders.transcript.createFolder("Modal校稿導入前備份-49745660494-"+Date.now());
+    props.setProperty(key,"started:"+archive.getId());
+    const countEn=soulkeyInvalidateEnglishSource_(id,folders,archive);
+    const countZh=soulkeyArchiveCanonical_(folders.transcript,[
+      "zh-TW.final.json","zh-TW.final.txt","zh-TW.final.srt","polish_report.json",
+      "zh-TW.review.manifest.json",...Array.from({length:8},function(_,i){return "zh-TW.review."+String(i+1).padStart(3,"0")+".json";})
+    ],archive);
+    const report={
+      engine:"modal_gemma4",model:candidate.model,ai_polish_status:"completed",
+      review_status:"pending_human_review",source:"segments.json",source_sha256:oldReport.source_sha256,
+      changed_count:67,term_candidates:[],structural_qa:candidate.structural_qa,
+      segments:c.map(function(x){return {id:x.id,start:x.start,end:x.end,text:x.text,
+        source_text:x.source_text,changed:x.changed,notes:x.notes,term_candidates:x.term_candidates};})
+    };
+    writeTextFile_(folders.transcript,"polish_report.json",JSON.stringify(report),"application/json");
+    buildZhReviewManifest_(folders.transcript,raw,report);
+    props.deleteProperty(chineseReviewCacheRevisionKey_(id,"FINAL"));
+    props.deleteProperty(chineseReviewCacheRevisionKey_(id,"PUBLISHED"));
+    props.deleteProperty("SOULKEY_ZH_EDIT_STARTED_"+id);
+    props.setProperty(chineseReviewCacheRevisionKey_(id,"PENDING"),new Date().toISOString());
+    const sheet=getSheetByName_(TASK_SHEET_NAME);
+    sheet.getRange(task.row,9).setValue("待人工定稿");
+    sheet.getRange(task.row,19).setValue(nowText_());
+    sheet.getRange(task.row,20).setValue("Modal Gemma 4 校稿完成405段、建議修正67段；待人工中文定稿；舊英文已封存");
+    appendExecutionStatus_(id,"zh","needs_review","modal-49745660494",100,
+      "Modal Gemma 4 校稿完成405段，67段建議修正；待人工中文定稿","",nowText_(),"","","","49745660494");
+    const cached=seedReviewCache_(id,String(props.getProperty("GITHUB_TOKEN")||""));
+    const verified=readJsonFile_(folders.transcript,"polish_report.json");
+    if(!verified||verified.changed_count!==67||verified.segments.length!==405||
+       readJsonFile_(folders.transcript,"zh-TW.final.json"))throw new Error("import_readback_failed");
+    props.setProperty(key,"done");
+    return {ok:true,task_id:id,segments:405,changed:67,archived_zh:countZh,archived_en:countEn,cache_ready:cached.ok===true,backup_folder_id:archive.getId()};
+  }catch(e){return {ok:false,task_id:id,reason:String(e&&e.message||e).slice(0,160)};}
+  finally{lock.releaseLock();}
 }
