@@ -999,6 +999,11 @@ async function loadZhReviewFromGithub(taskId,options={}){
     "working"
   );
 
+  if(taskId==="P266-L03"){
+    setZhReviewLoadState("直接讀取 Google Drive 最新中文稿…","working");
+    if(!requestReviewData(taskId,"zh",0,generation))failZhLoad("請先連線控制中心");
+    return;
+  }
   try{
     let data;
     try{
@@ -1152,6 +1157,7 @@ function quickReviewUrl(task,step=""){
 }
 
 function openQuickReview(taskId){
+  if(taskId==="P266-L03")return openTaskReview(taskId);
   const task=tasks.find(x=>x.id===taskId);
   if(!task) return;
 
@@ -2870,7 +2876,7 @@ function openTaskReview(taskId){
   zhGithubLastSavedRevision=0;
   zhGithubSaveRevisionInFlight=0;
 
-  const cached=readReviewCache(task.id,"zh");
+  const cached=task.id==="P266-L03"?null:readReviewCache(task.id,"zh");
   zhReviewCachedPreview=!!cached;
   if(cached){
     currentZhReviewAll=(cached.segments||[]).slice();
@@ -3445,6 +3451,7 @@ function filteredZhSegments(){
 function zhGithubPayload(){
   return {
     version:5,
+    ...(selectedTaskId==="P266-L03"?{modal_review_revision:"49745660494"}:{}),
     task_id:selectedTaskId,
     total_segments:currentZhReviewAll.length,
     segments:currentZhReviewAll.map(item=>({
@@ -3701,6 +3708,7 @@ document.getElementById("finalize-zh").addEventListener("click",()=>{
     action:"review_save",
     task_id:task.id,
     kind:"zh",
+    ...(task.id==="P266-L03"?{modal_review_revision:"49745660494"}:{}),
     segments_json:JSON.stringify(segments),
     terms_json:"[]"
   });
@@ -4164,6 +4172,12 @@ async function openEnglishReview(taskId){
 
   // Instant repeat openings on this device: preview the last known English
   // passage layout, then independently reconcile the live GitHub snapshot.
+  if(taskId==="P266-L03"){
+    currentEnglishReview=[];
+    try{localStorage.removeItem(reviewCacheKey(taskId,"en"));localStorage.removeItem(ENGLISH_DRIVE_ACK_PREFIX+taskId);}catch(_){}
+    requestReviewData(taskId,"en",0);
+    return;
+  }
   const preview=readReviewCache(taskId,"en");
   if(preview?.segments?.length){
     renderEnglishReview(englishReviewItemsFromGithub(preview,true));

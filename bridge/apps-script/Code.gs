@@ -933,6 +933,10 @@ function doPost(e) {
         });
       }
 
+      if(taskId==="P266-L03"&&kind==="zh"&&
+         props.getProperty("SOULKEY_MODAL_POLISH_IMPORT_49745660494")==="done"&&
+         String(e.parameter.modal_review_revision||"")!=="49745660494")
+        return postMessage_({source:"soulkey-bridge",type:"review_saved",ok:false,error:"review_revision_required",message:"請從新版 Studio 重新載入中文稿。"});
       const result = saveReview_(taskId, kind, segments, learnedTerms);
       result.source = "soulkey-bridge";
       result.type = "review_saved";
@@ -2170,6 +2174,16 @@ function normalizedReviewSharePayload_(taskId, payloadJson) {
 }
 
 function publishReviewSharePayload_(taskId, payload) {
+  if(taskId==="P266-L03"){
+    const folder=lessonFolders_(taskId).transcript;
+    const manifest=readJsonFile_(folder,"zh-TW.review.manifest.json");
+    const raw=readJsonFile_(folder,"segments.json");
+    if(!manifest||!raw||!Array.isArray(raw.segments)||payload.segments.length!==manifest.total_segments||
+       !payload.segments.every(function(x,i){const r=raw.segments[i];return r&&x.id===r.id&&x.start===r.start&&x.end===r.end;}))
+      return {ok:false,error:"private_review_layout_mismatch"};
+    writeTextFile_(folder,"zh-TW.modal-review-draft.json",JSON.stringify(payload),"application/json");
+    return {ok:true,drive_only:true};
+  }
   const props = PropertiesService.getScriptProperties();
   const githubToken = String(props.getProperty("GITHUB_TOKEN") || "").trim();
   if (!githubToken) {
@@ -2227,6 +2241,10 @@ function reviewShareDraftSave_(taskId, payloadJson) {
     return normalized;
   }
 
+  if(normalizedTaskId==="P266-L03"&&
+     PropertiesService.getScriptProperties().getProperty("SOULKEY_MODAL_POLISH_IMPORT_49745660494")==="done"&&
+     String(JSON.parse(payloadJson).modal_review_revision||"")!=="49745660494")
+    return {source:"soulkey-bridge",type:"review_share_draft_saved",ok:false,error:"review_revision_required"};
   const official=readJsonFile_(
     lessonFolders_(normalizedTaskId).transcript, "zh-TW.final.json"
   );
@@ -2506,6 +2524,10 @@ function reviewShareFinalize_(taskId, segmentsJson, payloadJson) {
     return normalized;
   }
 
+  if(normalizedTaskId==="P266-L03"&&
+     PropertiesService.getScriptProperties().getProperty("SOULKEY_MODAL_POLISH_IMPORT_49745660494")==="done"&&
+     String(JSON.parse(payloadJson).modal_review_revision||"")!=="49745660494")
+    return {source:"soulkey-bridge",type:"review_share_finalized",ok:false,error:"review_revision_required"};
   const saved = saveReview_(normalizedTaskId, "zh", segments, []);
   if (!saved.ok) {
     saved.source = "soulkey-bridge";
@@ -2930,6 +2952,7 @@ function workerReviewPublish_(nonce, taskId, contentB64) {
 
   const props = PropertiesService.getScriptProperties();
   const githubToken = String(props.getProperty("GITHUB_TOKEN") || "").trim();
+  if(normalizedTaskId==="P266-L03")return {ok:true,drive_only:true,task_id:normalizedTaskId};
   const path = "studio-review-cache/" + normalizedTaskId + "/zh.json";
 
   // Re-running AI polish can publish an obsolete snapshot after a human
@@ -3018,6 +3041,7 @@ function workerTranslationCheckpointPublish_(nonce, taskId, contentB64) {
 }
 
 function publishEnglishReviewCachePayload_(taskId, payload) {
+  if(taskId==="P266-L03")return {ok:true,drive_only:true};
   // English passages are grouped separately from the short Chinese segments.
   // NEVER write these rows into /zh.json: doing so would overwrite the
   // 400+ Chinese sentence editor with only ~40 English paragraphs.
@@ -3381,6 +3405,7 @@ function seedReviewCache_(taskId, githubToken) {
     };
   }
 
+  if(normalizedTaskId==="P266-L03")return {ok:true,drive_only:true,task_id:normalizedTaskId};
   const folders = lessonFolders_(normalizedTaskId);
   const raw = readJsonFile_(folders.transcript, "segments.json");
   const polished = readJsonFile_(folders.transcript, "polish_report.json");
@@ -6382,6 +6407,15 @@ function loadZhReviewChunk_(folders, taskId, chunkIndex, startedAt) {
 
   const chunkCount = Math.max(1, Number(manifest.chunk_count || 1));
   const safeIndex = Math.max(0, Math.min(Number(chunkIndex || 0), chunkCount - 1));
+  if(taskId==="P266-L03"){
+    const draft=readJsonFile_(folders.transcript,"zh-TW.modal-review-draft.json");
+    if(draft&&Array.isArray(draft.segments)&&draft.segments.length===manifest.total_segments){
+      return {ok:true,task_id:taskId,kind:"zh",load_ms:Date.now()-startedAt,
+        chunk_index:safeIndex,chunk_count:chunkCount,total_segments:manifest.total_segments,
+        review_revision:String(draft.draft_saved_at||manifest.generated_at||""),
+        has_more:safeIndex+1<chunkCount,segments:draft.segments.slice(safeIndex*50,(safeIndex+1)*50)};
+    }
+  }
   let segments = [];
 
   if (safeIndex === 0) {
@@ -6429,6 +6463,7 @@ function loadZhReviewChunk_(folders, taskId, chunkIndex, startedAt) {
     chunk_index: safeIndex,
     chunk_count: chunkCount,
     total_segments: Number(manifest.total_segments || segments.length),
+    review_revision: String(manifest.generated_at||""),
     has_more: safeIndex + 1 < chunkCount,
     segments: segments
   };
@@ -7731,7 +7766,7 @@ function soulkeyImportModalPolishP266L03_(p){
     props.deleteProperty(chineseReviewCacheRevisionKey_(id,"FINAL"));
     props.deleteProperty(chineseReviewCacheRevisionKey_(id,"PUBLISHED"));
     props.deleteProperty("SOULKEY_ZH_EDIT_STARTED_"+id);
-    props.setProperty(chineseReviewCacheRevisionKey_(id,"PENDING"),new Date().toISOString());
+    props.deleteProperty(chineseReviewCacheRevisionKey_(id,"PENDING"));
     const sheet=getSheetByName_(TASK_SHEET_NAME);
     sheet.getRange(task.row,9).setValue("待人工確認");
     sheet.getRange(task.row,19).setValue(nowText_());
@@ -7743,7 +7778,7 @@ function soulkeyImportModalPolishP266L03_(p){
     if(!verified||verified.changed_count!==67||verified.segments.length!==405||
        readJsonFile_(folders.transcript,"zh-TW.final.json"))throw new Error("import_readback_failed");
     props.setProperty(key,"done");
-    return {ok:true,task_id:id,segments:405,changed:67,archived_zh:countZh,archived_en:countEn,cache_ready:cached.ok===true,backup_folder_id:archive.getId()};
+    return {ok:true,task_id:id,segments:405,changed:67,archived_zh:countZh,archived_en:countEn,cache_ready:cached.ok===true,drive_only:true,backup_folder_id:archive.getId()};
   }catch(e){return {ok:false,task_id:id,reason:String(e&&e.message||e).slice(0,160)};}
   finally{lock.releaseLock();}
 }
