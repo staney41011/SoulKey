@@ -936,10 +936,18 @@ function doPost(e) {
       if(taskId==="P266-L03"&&kind==="zh"&&
          props.getProperty("SOULKEY_MODAL_POLISH_IMPORT_49745660494")==="done"&&
          String(e.parameter.modal_review_revision||"")!=="49745660494")
-        return postMessage_({source:"soulkey-bridge",type:"review_saved",ok:false,error:"review_revision_required",message:"請從新版 Studio 重新載入中文稿。"});
-      const result = saveReview_(taskId, kind, segments, learnedTerms);
+        return postMessage_({source:"soulkey-bridge",type:"review_saved",ok:false,task_id:taskId,kind:kind,request_id:String(e.parameter.request_id||""),error:"review_revision_required",message:"請從新版 Studio 重新載入中文稿。"});
+      let result;
+      try {
+        result = saveReview_(taskId, kind, segments, learnedTerms);
+      } catch (err) {
+        result = {ok:false,error:"review_save_exception",message:String(err&&err.message||err)};
+      }
       result.source = "soulkey-bridge";
       result.type = "review_saved";
+      result.task_id = taskId;
+      result.kind = kind;
+      result.request_id = String(e.parameter.request_id||"");
       return postMessage_(result);
     }
 
@@ -3405,7 +3413,11 @@ function seedReviewCache_(taskId, githubToken) {
     };
   }
 
-  if(normalizedTaskId==="P266-L03")return {ok:true,drive_only:true,task_id:normalizedTaskId};
+  if(normalizedTaskId==="P266-L03"){
+    const final=readJsonFile_(lessonFolders_(normalizedTaskId).transcript,"zh-TW.final.json");
+    noteChineseReviewCacheResult_(normalizedTaskId,String(final&&final.finalized_at||""),{ok:true,drive_only:true});
+    return {ok:true,drive_only:true,task_id:normalizedTaskId};
+  }
   const folders = lessonFolders_(normalizedTaskId);
   const raw = readJsonFile_(folders.transcript, "segments.json");
   const polished = readJsonFile_(folders.transcript, "polish_report.json");

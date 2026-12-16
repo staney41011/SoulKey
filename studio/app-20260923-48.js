@@ -144,7 +144,7 @@ function zhReviewHasCompleteCoverage(){
 
 function setZhFinalizeEnabled(enabled){
   const btn=document.getElementById("finalize-zh");
-  if(btn) btn.disabled=!enabled;
+  if(btn){btn.disabled=!enabled;if(enabled)btn.textContent="中文定稿";}
 }
 
 function reviewRequestKey(taskId,kind,chunkIndex=0){
@@ -247,6 +247,26 @@ function failZhLoad(message){
   setZhReviewLoadState(message,"error");
 }
 let zhDirtySegmentIds = new Set();
+let zhFinalizePending=null;
+let zhFinalizeTimer=0;
+function backupZhFinalDraft(taskId,segments){
+  try{
+    localStorage.setItem("soulkey:zh-final-recovery:"+taskId,JSON.stringify({
+      task_id:taskId,saved_at:Date.now(),segments,dirty_ids:[...zhDirtySegmentIds]
+    }));
+  }catch(_){}
+}
+function resetZhFinalizeUi(taskId,message,ok){
+  if(!zhFinalizePending || zhFinalizePending.taskId!==taskId)return;
+  zhFinalizePending=null;
+  window.clearTimeout(zhFinalizeTimer);
+  if(currentView!=="review" || selectedTaskId!==taskId)return;
+  const button=document.getElementById("finalize-zh");
+  if(button)button.textContent=ok?"中文定稿已儲存":"中文定稿";
+  setZhFinalizeEnabled(!ok && !zhReviewLoading && zhReviewHasCompleteCoverage());
+  setZhReviewLoadState(message,ok?"ok":"error");
+}
+
 let zhVisibleCount = ZH_RENDER_BATCH;
 let zhActiveFilter = "all";
 let zhGithubSaveInFlight = false;
@@ -2876,6 +2896,15 @@ function openTaskReview(taskId){
   zhGithubLastSavedRevision=0;
   zhGithubSaveRevisionInFlight=0;
 
+  // Do not restore an unversioned pre-import draft over the new Modal source.
+  // Retain it independently before the first new-version load replaces cache.
+  if(task.id==="P266-L03"){
+    try{
+      const old=localStorage.getItem(reviewCacheKey(task.id,"zh"));
+      const key="soulkey:zh-pre-refresh-recovery:"+task.id;
+      if(old&&!localStorage.getItem(key))localStorage.setItem(key,old);
+    }catch(_){}
+  }
   const cached=task.id==="P266-L03"?null:readReviewCache(task.id,"zh");
   zhReviewCachedPreview=!!cached;
   if(cached){
@@ -2894,7 +2923,7 @@ function openTaskReview(taskId){
   window.setTimeout(updateZhReviewVideoFloat,0);
   loadZhReviewFromGithub(task.id);
   // Metadata-only check: never wait for Drive before rendering GitHub.
-  if(bridgeAuthenticated){
+  if(bridgeAuthenticated && task.id!=="P266-L03"){
     jsonpBridgeRequest({action:"review_cache_status",task_id:task.id});
   }
 }
@@ -3704,20 +3733,35 @@ document.getElementById("finalize-zh").addEventListener("click",()=>{
     return;
   }
 
-  submitBridgePost({
+  if(zhFinalizePending){
+    alert("上一筆中文定稿仍在核對中，請勿重複送出。");
+    return;
+  }
+  backupZhFinalDraft(task.id,currentZhReviewAll);
+  const requestId="zh-final-"+Date.now()+"-"+Math.random().toString(36).slice(2);
+  zhFinalizePending={taskId:task.id,requestId};
+  const sent=submitBridgePost({
     action:"review_save",
     task_id:task.id,
     kind:"zh",
+    request_id:requestId,
     ...(task.id==="P266-L03"?{modal_review_revision:"49745660494"}:{}),
     segments_json:JSON.stringify(segments),
     terms_json:"[]"
   });
-
-  task.status="中文定稿儲存中";
-  save(STORE.tasks,tasks);
-  alert("已送出中文 Final。系統確認寫入後會自動解鎖 AI 白話文。");
-  openTaskDetail(task.id);
-  window.setTimeout(()=>requestTaskStatuses(),1500);
+  if(!sent){
+    resetZhFinalizeUi(task.id,"尚未連線控制中心，定稿未送出；本頁稿件已保留。",false);
+    return;
+  }
+  setZhFinalizeEnabled(false);
+  document.getElementById("finalize-zh").textContent="正在儲存…";
+  setZhReviewLoadState("正在寫入 Google Drive，確認成功前不會離開本頁。","working");
+  zhFinalizeTimer=window.setTimeout(()=>{
+    if(zhFinalizePending?.requestId!==requestId)return;
+    resetZhFinalizeUi(task.id,"未收到儲存回應；請先核對中央狀態再重試，本機稿件已保留。",false);
+    requestTaskStatuses();
+  },180000);
+  window.setTimeout(()=>requestTaskStatuses(),8000);
 });
 
 
@@ -5640,6 +5684,20 @@ window.addEventListener("message",event=>{
   }
 
   if(data.type==="review_saved"){
+    if(zhFinalizePending &&
+       (data.kind==="zh" || (!data.kind&&!englishFinalizePendingTaskId)) &&
+       (!data.task_id||String(data.task_id)===zhFinalizePending.taskId) &&
+       (!data.request_id||String(data.request_id)===zhFinalizePending.requestId)){
+      const pending=zhFinalizePending;
+      if(data.ok && data.kind==="zh" && String(data.task_id)===pending.taskId &&
+         Number(data.segment_count)>0){
+        resetZhFinalizeUi(pending.taskId,"中文定稿已寫入 Google Drive（"+data.segment_count+" 段）",true);
+        requestTaskStatuses();
+      }else{
+        resetZhFinalizeUi(pending.taskId,"中文定稿未確認儲存："+(data.message||data.error||"未取得有效回應")+"；本頁稿件已保留。",false);
+      }
+      return;
+    }
     const state=document.getElementById("en-review-share-state");
     const button=document.getElementById("finalize-en");
 
