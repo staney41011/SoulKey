@@ -7,8 +7,9 @@ const SK_MODAL_QA_MODEL="google/gemma-4-26B-A4B-it";
 const SK_MODAL_QA_POLICY="modal_single_model_structural_v1";
 const SK_MODAL_QA_ACTIVE="SOULKEY_MODAL_QA_ACTIVE_V1";
 const SK_MODAL_QA_PAUSE="SOULKEY_MODAL_QA_PAUSE_UNTIL_V1";
-const SK_MODAL_QA_MAX_ITEMS=48;
+const SK_MODAL_QA_MAX_ITEMS=96;
 const SK_MODAL_QA_LEASE_MS=45*60*1000;
+const SK_MODAL_P266_PARALLEL=6;
 const SK_MODAL_QA_WORKFLOW="soulkey_modal_qa.yml";
 
 function skModalQAReady_(){
@@ -20,9 +21,21 @@ function soulkeyModalQAEnable(){
   if(typeof soulkeyNextWake_==="function")soulkeyNextWake_("modal_qa_enabled");
   return {ok:true,mode:"modal_single_model_c_best_of_two_v1",enabled:true};
 }
-function skModalQAReadActive_(props){
-  try{return JSON.parse(props.getProperty(SK_MODAL_QA_ACTIVE)||"null");}catch(_){return null;}
+function skModalQAReadJobs_(props){
+  try{
+    const value=JSON.parse(props.getProperty(SK_MODAL_QA_ACTIVE)||"null");
+    // Preserve an in-flight V1 single-job lease during deployment.
+    return Array.isArray(value)?value.filter(function(x){return x&&x.job_id;}):value&&value.job_id?[value]:[];
+  }catch(_){return [];}
 }
+function skModalQAWriteJobs_(props,jobs){
+  if(jobs.length)props.setProperty(SK_MODAL_QA_ACTIVE,JSON.stringify(jobs));
+  else props.deleteProperty(SK_MODAL_QA_ACTIVE);
+}
+function skModalQARemoveJob_(props,id){
+  skModalQAWriteJobs_(props,skModalQAReadJobs_(props).filter(function(x){return x.job_id!==id;}));
+}
+function skModalQAReadActive_(props){return skModalQAReadJobs_(props)[0]||null;}
 function skModalQAValidJob_(p,id){
   return !!(p&&String(p.job_id)===String(id)&&/^[-a-f0-9]{36}$/.test(String(id))&&
     Number(p.expires_ms)>Date.now()&&/^P[0-9]+-L[0-9]+$/.test(p.task)&&
@@ -114,7 +127,7 @@ function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
     return Number(!!x)-Number(!!y)||Number(x&&x.repair_attempts||0)-Number(y&&y.repair_attempts||0)||
       pos[String(a.id)]-pos[String(b.id)];
   });
-  return eligible.slice(0,SK_MODAL_QA_MAX_ITEMS).map(function(a){
+  return eligible.slice(0,Number(lesson.period)===266?SK_MODAL_QA_MAX_ITEMS:48).map(function(a){
     const key=String(a.id),d=decisions[key]||{},ix=pos[key];
     const context=[ix-1,ix+1].filter(function(i){return i>=0&&i<lesson.segments.length;}).map(function(i){
       const neighbor=lesson.segments[i];
@@ -133,10 +146,15 @@ function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
 function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   const props=PropertiesService.getScriptProperties(),now=Date.now();
   if(!skModalQAReady_())return {ok:true,reviewed:0,reason:"modal_qa_waiting_activation"};
-  if(Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>now)return {ok:true,reviewed:0,reason:"modal_qa_budget_or_retry_cooldown"};
-  const active=skModalQAReadActive_(props);
-  if(active&&Number(active.expires_ms)>now)return {ok:true,reviewed:0,reason:"modal_qa_job_active"};
-  if(active)props.deleteProperty(SK_MODAL_QA_ACTIVE);
+  const sprint=Number(lesson.period)===266;
+  if(!sprint&&Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>now)return {ok:true,reviewed:0,reason:"modal_qa_budget_or_retry_cooldown"};
+  const jobs=skModalQAReadJobs_(props).filter(function(x){return Number(x.expires_ms)>now;});
+  skModalQAWriteJobs_(props,jobs);
+  if(jobs.some(function(x){return x.task===lesson.task&&x.lang===lang;}))
+    return {ok:true,reviewed:0,reason:"modal_qa_job_active"};
+  const capacity=sprint&&jobs.every(function(x){return /^P266-L\d+$/.test(x.task);})?SK_MODAL_P266_PARALLEL:1;
+  if(jobs.length>=capacity)return {ok:true,reviewed:0,reason:"modal_qa_capacity_full"};
+  if(sprint&&Number((old.modal_job||{}).retry_after_ms||0)>now)return null;
   const decisions=old.decisions||{};
   const items=skModalQASelect_(lesson,lang,draft.draft,audits,decisions,now);
   if(!items.length)return null;
@@ -148,7 +166,7 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   writeTextFile_(lesson.folder,skModalQARequestName_(lang),JSON.stringify(request),"application/json");
   // Store only nonsecret identity in properties. The worker uses the existing
   // secret-authenticated route, never a public workflow input as a credential.
-  props.setProperty(SK_MODAL_QA_ACTIVE,JSON.stringify(job));
+  skModalQAWriteJobs_(props,jobs.concat([job]));
   old.decisions=decisions;old.audits=audits;old.glossary_snapshot=review.terms;
   old.last_error="";old.modal_job={id:job.job_id,items:items.length,state:"queued"};
   old.updated_at=soulkeyNextNow_();
@@ -161,7 +179,18 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
     sent=dispatchWorkflow_(token,SK_MODAL_QA_WORKFLOW,{mode:"job",job_id:job.job_id});
     // A network failure may be ambiguous: preserve lease until expiration to
     // avoid a duplicate GPU dispatch. Definitive rejection is safe to retry later.
-    if(!sent.ok)throw Error("modal_qa_dispatch_rejected");
+    if(!sent.ok){
+      // A definite HTTP rejection (4xx) did not start a run. Release only
+      // this lane's lease, preserving other parallel jobs.
+      if(Number(sent.github_status)>=400&&Number(sent.github_status)<500){
+        skModalQARemoveJob_(props,job.job_id);
+        old.last_error="modal_qa_dispatch_failed";old.modal_job.state="deferred";
+        old.modal_job.retry_after_ms=now+2*60000;
+        writeTextFile_(lesson.folder,skModalQAReportName_(lang),JSON.stringify(old,null,2),"application/json");
+        return {ok:false,reviewed:0,error:"modal_qa_dispatch_failed"};
+      }
+      throw Error("modal_qa_dispatch_rejected");
+    }
   }catch(e){
     old.last_error="modal_qa_dispatch_failed";
     old.modal_job.state="dispatch_unconfirmed";
@@ -176,9 +205,10 @@ function skModalQAWorker_(action,p){
   if(!lock.tryLock(5000))return {ok:false,reason:"busy"};
   let wake=false;
   try{
-    const job=skModalQAReadActive_(props);
+    const jobs=skModalQAReadJobs_(props);
+    const job=action==="modal_qa_status"?jobs[0]:jobs.find(function(x){return x.job_id===p.job_id;});
     if(action==="modal_qa_status")return {ok:true,enabled:skModalQAReady_(),policy:"modal_single_model_c_best_of_two_v1",
-      active:job?{task:job.task,lang:job.lang,expires_ms:job.expires_ms}:null,
+      active:job?{task:job.task,lang:job.lang,expires_ms:job.expires_ms}:null,active_count:jobs.length,
       pause_until_ms:Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)};
     if(!skModalQAReady_()||!skModalQAValidJob_(job,p.job_id))return {ok:false,reason:"job_not_current"};
     const folder=DriveApp.getFolderById(job.folder_id);
@@ -195,9 +225,12 @@ function skModalQAWorker_(action,p){
       const error=String(p.error||"modal_qa_worker_failed");
       const safe=/^(modal_budget_guard_stop|modal_api_missing|modal_credentials_not_configured|modal_qa_worker_failed|modal_qa_no_valid_results|model_unavailable|model_timeout)$/.test(error)?error:"modal_qa_worker_failed";
       old.last_error=safe;old.updated_at=soulkeyNextNow_();old.modal_job.state="deferred";
+      if(/^P266-L\d+$/.test(job.task)){
+        old.modal_job.retry_after_ms=Date.now()+(safe==="modal_budget_guard_stop"?0:2)*60000;
+        wake=true;
+      }else props.setProperty(SK_MODAL_QA_PAUSE,String(Date.now()+(safe==="modal_budget_guard_stop"?24*60:10)*60000));
       writeTextFile_(folder,skModalQAReportName_(job.lang),JSON.stringify(old,null,2),"application/json");
-      props.setProperty(SK_MODAL_QA_PAUSE,String(Date.now()+(safe==="modal_budget_guard_stop"?24*60:10)*60000));
-      props.deleteProperty(SK_MODAL_QA_ACTIVE);
+      skModalQARemoveJob_(props,job.job_id);
       return {ok:true,reason:"retry_scheduled"};
     }
     let result;
@@ -219,11 +252,11 @@ function skModalQAWorker_(action,p){
     // Re-read authoritative current English/draft/glossary; no stale-result
     // overwrite, no trust in the request digest alone.
     const lesson=soulkeyNextSources_(job.task,true).find(function(x){return x.task===job.task;});
-    if(!lesson||lesson.source_file_id!==job.source_file_id){props.deleteProperty(SK_MODAL_QA_ACTIVE);return {ok:false,reason:"source_revision_changed"};}
+    if(!lesson||lesson.source_file_id!==job.source_file_id){skModalQARemoveJob_(props,job.job_id);return {ok:false,reason:"source_revision_changed"};}
     const draft=skNQDraft_(lesson,job.lang);
-    if(!draft||draft.id!==job.draft_file_id){props.deleteProperty(SK_MODAL_QA_ACTIVE);return {ok:false,reason:"source_revision_changed"};}
+    if(!draft||draft.id!==job.draft_file_id){skModalQARemoveJob_(props,job.job_id);return {ok:false,reason:"source_revision_changed"};}
     const review=skNQRevision_(lesson,job.lang,draft.draft,skNQTerms_(),old);
-    if(!review.current||review.key!==job.revision_key){props.deleteProperty(SK_MODAL_QA_ACTIVE);return {ok:false,reason:"source_revision_changed"};}
+    if(!review.current||review.key!==job.revision_key){skModalQARemoveJob_(props,job.job_id);return {ok:false,reason:"source_revision_changed"};}
     const audits=skNQRisks_(lesson,draft.draft,job.lang,review.terms),decisions=old.decisions||{};
     const auditBy=Object.fromEntries(audits.map(function(x){return [String(x.id),x];}));
     let processed=0;
@@ -238,7 +271,7 @@ function skModalQAWorker_(action,p){
     old.review_models=Array.from(new Set(Object.values(decisions).map(function(d){return d.review_model;}).filter(Boolean)));
     old.last_error="";old.updated_at=soulkeyNextNow_();old.modal_job.state="applied";old.modal_job.processed=processed;
     writeTextFile_(folder,skModalQAReportName_(job.lang),JSON.stringify(old,null,2),"application/json");
-    props.deleteProperty(SK_MODAL_QA_ACTIVE);wake=true;
+    skModalQARemoveJob_(props,job.job_id);wake=true;
     return {ok:true,processed:processed,progress:old.summary.model_reviewed_complete+"/"+old.summary.model_review_required};
   }finally{
     lock.releaseLock();

@@ -93,6 +93,7 @@ assert.equal(ctx.soulkeyNextQAOneBatch_(lesson.task,"es").reason,"modal_qa_dispa
 assert.equal(ctx.skModalQAWorker_("modal_qa_fail",{job_id:id,error:"model_timeout"}).ok,true);
 assert.equal(files[reportName].decisions[8].c_reviews.length,1);
 delete properties.SOULKEY_MODAL_QA_PAUSE_UNTIL_V1;
+files[reportName].modal_job.retry_after_ms=0;
 assert.equal(ctx.soulkeyNextQAOneBatch_(lesson.task,"es").reason,"modal_qa_dispatched");
 const c2={...result,items:[{id:8,grade:"C",reason:"ambiguous",corrected_text:"No agregues agua.",draft_score:30,candidate_score:70}]};
 assert.equal(ctx.skModalQAWorker_("modal_qa_submit",wrap(c2)).ok,true);
@@ -111,4 +112,23 @@ assert.equal(ctx.soulkeyNextQAOneBatch_(lesson.task,"es").reason,"modal_qa_dispa
 changed=true;
 assert.equal(ctx.skModalQAWorker_("modal_qa_submit",wrap(result)).reason,"source_revision_changed");
 assert.equal(files[reportName].decisions[8],undefined);
-console.log("PASS isolated Modal QA, legacy approval preservation, one active GPU, no second review, C best of two, distinct fallback scope, stale rejection");
+// Different P266 lanes can run in parallel, yet a result can only modify
+// the job's own lane. A failed lane must not delete a surviving lease.
+changed=false;
+files[reportName]={task_id:lesson.task,lang:"es",source_file_id:"source",draft_file_id:"draft",
+ revision_key:"a".repeat(64),decisions:{1:oldA},state:"needs_review"};
+ctx.soulkeyNextSelectedCodes_=()=>["es","id"];
+let uid=10;
+ctx.Utilities.getUuid=()=>"00000000-0000-0000-0000-"+String(uid++).padStart(12,"0");
+assert.equal(ctx.soulkeyNextQAOneBatch_(lesson.task,"es").reason,"modal_qa_dispatched");
+assert.equal(ctx.soulkeyNextQAOneBatch_(lesson.task,"id").reason,"modal_qa_dispatched");
+let active=ctx.skModalQAReadJobs_(props);
+assert.equal(active.length,2);
+assert.notEqual(active[0].job_id,active[1].job_id);
+assert.equal(ctx.soulkeyNextQAOneBatch_(lesson.task,"es").reason,"modal_qa_job_active");
+assert.equal(ctx.skModalQAWorker_("modal_qa_claim",{job_id:active[0].job_id}).request.language,"es");
+assert.equal(ctx.skModalQAWorker_("modal_qa_claim",{job_id:active[1].job_id}).request.language,"id");
+assert.equal(ctx.skModalQAWorker_("modal_qa_fail",{job_id:active[0].job_id,error:"model_timeout"}).ok,true);
+assert.equal(ctx.skModalQAWorker_("modal_qa_claim",{job_id:active[1].job_id}).ok,true);
+assert.equal(ctx.skModalQAReadJobs_(props).length,1);
+console.log("PASS isolated Modal QA, bounded parallel lanes, legacy approval preservation, no second review, C best of two, distinct fallback scope, stale rejection");

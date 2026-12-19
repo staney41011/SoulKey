@@ -399,6 +399,28 @@ function soulkeyNextCurrentRows_(source,rows){
   });
   return Array.from(current.values()).filter(Boolean);
 }
+// A reversible marker-framed translation batch. If the translator drops,
+// reorders, mutates or duplicates markers, discard the whole batch and use
+// individual requests. No guessed segment associations are ever published.
+function soulkeyNextTranslateGroup_(texts,lang){
+  if(texts.length===1)return [String(LanguageApp.translate(texts[0],"en",lang)||"").trim()];
+  const tag="ZXQ"+Utilities.getUuid().replace(/-/g,"").slice(0,10).toUpperCase()+"QXZ";
+  if(texts.some(function(x){return String(x).indexOf(tag)>=0;}))return null;
+  const marks=texts.map(function(_,i){return "["+tag+("00"+i).slice(-2)+"]";});
+  const tail="["+tag+"END]";
+  const body=texts.map(function(v,i){return marks[i]+"\n"+v;}).join("\n\n")+"\n"+tail;
+  const translated=String(LanguageApp.translate(body,"en",lang)||"").trim();
+  if(!translated.startsWith(marks[0])||!translated.endsWith(tail))return null;
+  const out=[];
+  for(let i=0;i<marks.length;i++){
+    const start=translated.indexOf(marks[i]),end=translated.indexOf(i+1<marks.length?marks[i+1]:tail);
+    if(start<0||end<=start||translated.indexOf(marks[i],start+marks[i].length)>=0)return null;
+    const part=translated.slice(start+marks[i].length,end).trim();
+    if(part.length<2||part.indexOf(tag)>=0)return null;
+    out.push(part);
+  }
+  return out;
+}
 function soulkeyNextTick(focusTask,focusLang,expectedRevision){
   const tickStarted=Date.now();
   const invocationMode=typeof focusTask==="string"?"manual":"scheduled";
@@ -472,12 +494,16 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
       const candidates=sources.filter(function(x){return Number(x.period)===newest && pending.has(x.task);})
         .map(function(x){return x.task;}).sort();
       const previous=String(quota.props.getProperty("SOULKEY_NEXT_LAST_TASK")||"");
-      const chosen=candidates[(candidates.indexOf(previous)+1)%candidates.length];
+      const chosen=newest===266&&candidates.indexOf("P266-L01")>=0?"P266-L01":
+        candidates[(candidates.indexOf(previous)+1)%candidates.length];
       batchItems=workItems.filter(function(w){return String(rows[w.rowIndex][0])===chosen;});
       if(chosen)quota.props.setProperty("SOULKEY_NEXT_LAST_TASK",chosen);
     }
+    const sprint=batchItems.length>0&&/^P266-L\d+$/.test(String(rows[batchItems[0].rowIndex][0]));
+    const limit=sprint?340:SK_NEXT_LIMIT_PER_TICK;
+    const grouped={};
     for(let k=0;k<batchItems.length;k++){
-      if(requests>=SK_NEXT_LIMIT_PER_TICK||
+      if(requests>=limit||
          quota.used>=SK_NEXT_DAILY_LIMIT||
          Date.now()-start>SK_NEXT_MAX_MS)break;
       const item=batchItems[k],i=item.rowIndex,langIndex=item.languageIndex;
@@ -489,7 +515,27 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
       quota.props.setProperty("SOULKEY_NEXT_SHEETS_USED",String(quota.used));
       let changed=false,issue="";
       try{
-        const result=String(LanguageApp.translate(String(row[4]),
+        // Within this week's sprint, translate contiguous missing segments
+        // together; count each segment against the existing daily quota.
+        // Markers are verified before any text is associated with a row.
+        if(sprint&&!Object.prototype.hasOwnProperty.call(grouped,k)){
+          const texts=[String(row[4])];let length=texts[0].length;
+          for(let j=k+1;j<batchItems.length&&j<k+8&&requests+(j-k)<limit&&quota.used+(j-k)<SK_NEXT_DAILY_LIMIT;j++){
+            const next=batchItems[j],r=rows[next.rowIndex];
+            if(next.languageIndex!==langIndex||String(r[0])!==task||length+String(r[4]).length>2800)break;
+            texts.push(String(r[4]));length+=String(r[4]).length;
+          }
+          if(texts.length>1){
+            let values=null;try{values=soulkeyNextTranslateGroup_(texts,lang);}catch(_){}
+            if(values&&values.length===texts.length)values.forEach(function(v,j){grouped[k+j]=v;});
+            else{
+              texts.forEach(function(_,j){grouped[k+j]=null;});
+              if(quota.used>=SK_NEXT_DAILY_LIMIT)throw new Error("translation_quota_reached");
+              quota.used++;quota.props.setProperty("SOULKEY_NEXT_SHEETS_USED",String(quota.used));
+            }
+          }
+        }
+        const result=String(grouped[k]||LanguageApp.translate(String(row[4]),
           "en",lang)||"").trim();
         if(result.length<2)throw new Error("empty_translation");
         row[6+langIndex]=result;

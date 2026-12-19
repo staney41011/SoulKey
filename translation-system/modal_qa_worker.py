@@ -15,7 +15,7 @@ import time
 MODEL = "google/gemma-4-26B-A4B-it"
 REVISION = "47b6801b24d15ff9bcd8c96dfaea0be9ed3a0301"
 LANGS = {"es","id","km","vi","th","ja","ko","ta","hi","bn","ne","lo","my","it","pt"}
-MAX_ITEMS = 48
+MAX_ITEMS = 96
 # The model supplies semantic facts; application code assigns the final grade.
 # Severity alone can never turn a fully repaired, clear-source draft into C.
 SCHEMA = {"type":"object","properties":{"id":{"type":"integer"},

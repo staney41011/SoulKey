@@ -535,8 +535,15 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
       const older=lanes.filter(function(x){return Number(x.lesson.period)!==newest;});
       const previous=String(props.getProperty(cursorKey)||"");
       const ordered=current.concat(older);
-      const n=ordered.findIndex(function(x){return x.key===previous;})+1;
-      lanes=ordered.slice(n).concat(ordered.slice(0,n));
+      if(newest===266){
+        // Finish available first-lesson lanes before later lessons, then fill
+        // spare GPU slots using other current-period languages.
+        const order={"P266-L01":0,"P266-L04":1,"P266-L03":2};
+        lanes=current.sort(function(a,b){return (order[a.lesson.task]??99)-(order[b.lesson.task]??99);}).concat(older);
+      }else{
+        const n=ordered.findIndex(function(x){return x.key===previous;})+1;
+        lanes=ordered.slice(n).concat(ordered.slice(0,n));
+      }
     }
     const scanStarted=Date.now();
     for(let i=0;i<lanes.length;i++){
@@ -566,7 +573,10 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
         const fullReview=skNQFullReview_(lesson);
         if(fullReview){
           const dispatched=skModalQADispatch_(lesson,lang,draft,old,review,audits);
-          if(dispatched)return dispatched;
+          if(dispatched){
+            if(dispatched.reason==="modal_qa_job_active"&&!focusTask&&!focusLang)continue;
+            return dispatched;
+          }
           const modalSummary=skNQSummary_(audits,decisions,true);
           if(modalSummary.state!=="approved_risk_based")blockers.push({task:lesson.task,lang:lang,blocked_ids:modalSummary.blocked_segment_ids||[]});
           continue;
@@ -651,7 +661,7 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
 // persisted separately so quota errors never erase previous approvals.
 function soulkeyNextQATick(){
   soulkeyNextHeartbeat_("qa","started","scheduled","");
-  const start=Date.now(),maxBatches=3,maxElapsedMs=75000;
+  const start=Date.now(),maxBatches=6,maxElapsedMs=150000;
   const outcomes=[];
   for(let i=0;i<maxBatches && Date.now()-start<maxElapsedMs;i++){
     const outcome=soulkeyNextQAOneBatch_();
@@ -664,23 +674,24 @@ function soulkeyNextQATick(){
           return n+Number(x.reviewed||0);
         },0)};
     }
-    if(!outcome.reviewed){
+    if(!outcome.reviewed&&!outcome.queued){
       soulkeyNextHeartbeat_("qa",
         outcome.reason==="blocked_requires_review"?"blocked":"completed",
         "scheduled",JSON.stringify(outcome.blockers||[]));
       return {ok:true,batches:outcomes.length,
         reviewed:outcomes.reduce(function(n,x){
           return n+Number(x.reviewed||0);
-        },0),reason:outcome.reason||"no_pending",
+        },0),queued:outcomes.reduce(function(n,x){return n+Number(x.queued||0);},0),reason:outcome.reason||"no_pending",
         blockers:outcome.blockers||[]};
     }
     outcomes.push(outcome);
+    if(!outcome.queued&&outcomes.length>=3)break;
   }
   soulkeyNextHeartbeat_("qa","completed","scheduled",
     "batches="+outcomes.length);
   return {ok:true,batches:outcomes.length,
     reviewed:outcomes.reduce(function(n,x){
       return n+Number(x.reviewed||0);
-    },0),last:outcomes.length?outcomes[outcomes.length-1]:null};
+    },0),queued:outcomes.reduce(function(n,x){return n+Number(x.queued||0);},0),last:outcomes.length?outcomes[outcomes.length-1]:null};
 }
 

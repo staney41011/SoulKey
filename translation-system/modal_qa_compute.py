@@ -27,7 +27,7 @@ def prepare():
     vol.commit()
     return True
 
-@app.function(image=gpu_image,volumes={"/models":vol},gpu="H200",timeout=600,
+@app.function(image=gpu_image,volumes={"/models":vol},gpu="H200",timeout=900,
               cpu=4,memory=32768,max_containers=1)
 def evaluate(request):
     from vllm import LLM, SamplingParams
@@ -46,8 +46,8 @@ def evaluate(request):
     synthetic=request==smoke_request()
     if synthetic:
         import json
-    for i in range(0,len(request["items"]),6):
-        chunk=request["items"][i:i+6]
+    for i in range(0,len(request["items"]),12):
+        chunk=request["items"][i:i+12]
         messages=[[{"role":"user","content":prompt(request["language"],x)}] for x in chunk]
         outputs=llm.chat(messages,sampling_params=params,use_tqdm=False)
         for x,out in zip(chunk,outputs):

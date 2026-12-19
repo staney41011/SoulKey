@@ -14,12 +14,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: soulkey-modal-qa
+  group: soulkey-modal-qa-${{ inputs.job_id || 'control' }}
   cancel-in-progress: false
 jobs:
   quality:
     runs-on: ubuntu-latest
-    timeout-minutes: 26
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Install existing authenticated Modal SDK
