@@ -1,6 +1,6 @@
 """Private ephemeral Modal SDK functions. No network-exposed endpoint."""
 import modal
-from modal_qa_worker import MODEL, REVISION, SCHEMA, prompt, parse_result
+from modal_qa_worker import MODEL, REVISION, SCHEMA, prompt, parse_result, smoke_request
 
 prepare_app=modal.App("soulkey-modal-quality-cache")
 app=modal.App("soulkey-modal-quality-ephemeral")
@@ -41,12 +41,25 @@ def evaluate(request):
     params=SamplingParams(temperature=0.0,max_tokens=1024,
                           structured_outputs=StructuredOutputsParams(json=SCHEMA))
     valid=[]
+    # Only this exact, built-in synthetic fixture may emit model text.
+    # A normal course request (even if passed to the same function) never logs text.
+    synthetic=request==smoke_request()
+    if synthetic:
+        import json
     for i in range(0,len(request["items"]),6):
         chunk=request["items"][i:i+6]
         messages=[[{"role":"user","content":prompt(request["language"],x)}] for x in chunk]
         outputs=llm.chat(messages,sampling_params=params,use_tqdm=False)
         for x,out in zip(chunk,outputs):
-            if not out.outputs:continue
-            row=parse_result(out.outputs[0].text,x["id"])
+            if not out.outputs:
+                if synthetic:
+                    print("QA_SMOKE_DETAIL "+json.dumps({"id":x["id"],"status":"no_output"}),flush=True)
+                continue
+            completion=out.outputs[0]
+            row=parse_result(completion.text,x["id"])
+            if synthetic:
+                print("QA_SMOKE_DETAIL "+json.dumps({"id":x["id"],"valid":row is not None,
+                    "finish_reason":completion.finish_reason,"synthetic_reply":completion.text[:2000]},
+                    ensure_ascii=False),flush=True)
             if row is not None:valid.append(row)
     return valid

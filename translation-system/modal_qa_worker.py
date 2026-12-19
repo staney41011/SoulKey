@@ -140,6 +140,7 @@ def main():
         if args.mode=="smoke":
             # Known reversible negation error must not be accepted as A.
             by={x["id"]:x for x in rows}
+            print("QA_SMOKE_SUMMARY "+json.dumps({str(i):by[i]["grade"] if i in by else "INVALID_OR_MISSING" for i in (1,2,3)}),flush=True)
             if set(by)!={1,2,3} or by[1]["grade"]!="A" or by[2]["grade"]!="B" or by[3]["grade"]!="C":
                 raise RuntimeError("smoke_quality_failed")
         else:
