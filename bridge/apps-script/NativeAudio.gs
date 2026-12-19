@@ -355,10 +355,107 @@ function skShareEntryValid_(id,lang,r,epoch){
 function skShareRead_(id){
   const selected=soulkeyNextSelectedCodes_(id,"audio");
   const snapshot=PropertiesService.getScriptProperties().getProperties();
-  const files=selected.map(function(lang){return skShareReadEntry_(id,lang,snapshot);})
-    .filter(Boolean).map(function(r){return r.file;});
+  const files=/^P266-L(?:01|03|04)$/.test(id)?
+    skP266ShareFiles_(id,selected,snapshot):
+    selected.map(function(lang){return skShareReadEntry_(id,lang,snapshot);})
+      .filter(Boolean).map(function(r){return r.file;});
   return {ok:true,task_id:id,groups:[{key:"audio",label:"音檔",files:files}],
     total_files:files.length,server_time:new Date().toISOString(),central_index:true};
+}
+// The owner authorized sharing finished draft audio for these three lessons.
+// Use distinct view-only copies. The older classroom directories may grant
+// editor access by inheritance; do not change those directories or their files.
+function skP266ShareFiles_(id,selected,snapshot){
+  const properties=PropertiesService.getScriptProperties();
+  let source=null,terms=null;
+  function draftFile(lang){
+    if(lang==="en")return null;
+    if(source===null)source=soulkeyNextSources_(id).find(function(s){return s.task===id;})||false;
+    if(!source)return null;
+    if(terms===null)terms=skNQTerms_();
+    const requested=skAudioPayload_(source,lang,terms);
+    const receipt=skAudioReceipt_(source,lang);
+    if(!requested||!receipt||receipt.status!=="done"||
+       !/^[a-f0-9]{64}$/.test(requested.sha)||
+       receipt.source_sha256!==requested.sha||receipt.release_tag!==requested.tag||
+       !receipt.mp3_drive_id)return null;
+    const f=DriveApp.getFileById(receipt.mp3_drive_id);
+    const filename=id+"-"+lang+"-"+requested.sha.slice(0,16)+".mp3";
+    if(!skPlaybackFileValid_(f)||f.getName()!==filename||
+       f.getSize()!==Number(receipt.mp3_bytes))return null;
+    return {id:f.getId(),name:id+"-"+lang+"-初譯配音_未驗收.mp3",size:f.getSize(),
+      canonical_name:lang+".mp3",audio_kind:"draft_unverified",
+      native_verified:false,needs_timing_review:false};
+  }
+  function publicViewer(f){
+    return f.getSharingAccess()===DriveApp.Access.ANYONE_WITH_LINK&&
+      f.getSharingPermission()===DriveApp.Permission.VIEW;
+  }
+  function viewOnly(row,lang){
+    const marker="SoulKey-P266-READONLY:"+id+":"+lang+":"+row.id;
+    const key="SOULKEY_P266_READONLY_"+id+"_"+lang;
+    const folderKey="SOULKEY_P266_READONLY_FOLDER";
+    function valid(f){
+      return skPlaybackFileValid_(f)&&f.getDescription()===marker&&
+        f.getSize()===Number(row.size)&&publicViewer(f);
+    }
+    function fromCache(){
+      try{
+        const cached=properties.getProperty(key);
+        if(!cached)return null;
+        const f=DriveApp.getFileById(cached);
+        return valid(f)?f:null;
+      }catch(_){return null;}
+    }
+    let copy=fromCache();
+    if(!copy){
+      const lock=LockService.getUserLock();
+      if(!lock.tryLock(1500))return null;
+      try{
+        copy=fromCache();
+        if(!copy){
+          const original=DriveApp.getFileById(row.id);
+          if(!skPlaybackFileValid_(original)||original.getSize()!==Number(row.size))return null;
+          const folderId=properties.getProperty(folderKey);
+          const folder=folderId?DriveApp.getFolderById(folderId):
+            DriveApp.createFolder("SoulKey 第266期｜唯讀分享音檔");
+          if(folder.getSharingAccess()!==DriveApp.Access.PRIVATE)return null;
+          if(!folderId)properties.setProperty(folderKey,folder.getId());
+          copy=original.makeCopy(row.name,folder);
+          copy.setDescription(marker);
+          copy.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+          if(!valid(copy))return null;
+          properties.setProperty(key,copy.getId());
+        }
+      }finally{lock.releaseLock();}
+    }
+    const fileId=copy.getId();
+    return Object.assign({},row,{id:fileId,url:"https://drive.google.com/file/d/"+fileId+"/view",
+      viewer_verified:true});
+  }
+  const files=[];
+  selected.forEach(function(lang){
+    try{
+      const formal=skShareReadEntry_(id,lang,snapshot);
+      const row=formal?formal.file:draftFile(lang);
+      const verified=row?viewOnly(row,lang):null;
+      if(verified)files.push(verified);
+    }catch(e){Logger.log("[P266-SHARE] "+id+"/"+lang+" "+String(e.message||e).slice(0,100));}
+  });
+  // If a newer approved edition displaced one while copying, do not return a
+  // stale formal link. The next request will recheck the same exact revision.
+  return files.filter(function(f){
+    if(f.audio_kind!=="formal_aligned")return true;
+    const lang=f.canonical_name.slice(0,2);
+    const previous=skShareReadEntry_(id,lang,snapshot);
+    const current=skShareReadEntry_(id,lang);
+    return previous&&current&&previous.file.id===current.file.id;
+  });
+}
+// Owner-only Apps Script Execution API verification; not a public bridge action.
+function soulkeyP266ShareReadback(id){
+  if(!/^P266-L(?:01|03|04)$/.test(String(id||"")))return {ok:false};
+  return skShareRead_(id);
 }
 // Data-free diagnostics and publication use exactly the same checks. A read error
 // may defer repair, but must never remove an unrelated or newer delivery.

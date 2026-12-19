@@ -126,10 +126,19 @@
       courseFilesPayload.task_id===task.id);
     const files=current && Array.isArray(audio?.files) ? audio.files : [];
     const fileMap={};
+    const draftMap={};
+    const draftShare=/^P266-L(?:01|03|04)$/.test(String(task?.id||""));
     const present=[];
     files.forEach(file=>{
       const code=canonicalMp3Code(file);
       if(!LOOKUP[code]) return;
+      if(draftShare && code!=="en" && file.audio_kind==="draft_unverified" &&
+        file.native_verified===false && file.viewer_verified===true &&
+        file.canonical_name===code+".mp3"){
+        const link=canonicalDriveUrl(file);
+        if(link)draftMap[code]=link;
+        return;
+      }
       if(modern && (file.native_verified!==true || file.audio_kind!=="formal_aligned" ||
         file.needs_timing_review!==false || file.canonical_name!==code+".mp3")) return;
       const link=canonicalDriveUrl(file);
@@ -196,6 +205,10 @@
           reviewCount++;
         }
         readyCount++;
+      } else if(draftMap[lang.code]){
+        lines.push(draftMap[lang.code],"⚠️ 初譯配音・未驗收 / Draft audio, not reviewed");
+        readyCount++;
+        reviewCount++;
       } else {
         lines.push(status==="needs_review"
           ? "音檔待驗收："+reviewReason(task,lang.code)+"；尚無可取得的試聽 MP3"
