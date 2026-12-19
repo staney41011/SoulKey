@@ -98,7 +98,8 @@ def smoke_request():
     return {"job_id":"00000000-0000-0000-0000-000000000001","task_id":"P266-L04","language":"es",
             "revision_key":"0"*64,"model":MODEL,"items":[
             {"id":1,"source":"There are three lessons.","target":"Hay tres lecciones.","chinese_reference":"有三堂課。","glossary":[]},
-            {"id":2,"source":"Do not add water.","target":"Añade agua.","chinese_reference":"不要加水。","glossary":[]}]}
+            {"id":2,"source":"Do not add water.","target":"Añade agua.","chinese_reference":"不要加水。","glossary":[]},
+            {"id":3,"source":"The lesson starts at 9.","target":"La lección comienza a las 9.","chinese_reference":"課程在10點開始。","glossary":[]}]}
 
 def run_model(req,smoke=False):
     import modal
@@ -139,7 +140,7 @@ def main():
         if args.mode=="smoke":
             # Known reversible negation error must not be accepted as A.
             by={x["id"]:x for x in rows}
-            if set(by)!={1,2} or by[1]["grade"]!="A" or by[2]["grade"]!="B":
+            if set(by)!={1,2,3} or by[1]["grade"]!="A" or by[2]["grade"]!="B" or by[3]["grade"]!="C":
                 raise RuntimeError("smoke_quality_failed")
         else:
             result={"job_id":req["job_id"],"revision_key":req["revision_key"],"model":MODEL,"items":rows}
