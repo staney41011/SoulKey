@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [smoke, job, activate, status]
+        options: [smoke, job, activate, status, sprint]
         required: true
         default: smoke
       job_id:
