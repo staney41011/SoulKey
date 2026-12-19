@@ -402,6 +402,11 @@ function soulkeyNextCurrentRows_(source,rows){
 // A reversible marker-framed translation batch. If the translator drops,
 // reorders, mutates or duplicates markers, discard the whole batch and use
 // individual requests. No guessed segment associations are ever published.
+// Owner's 2026-12-19 deadline exception: initial-draft audio only this
+// week. Never changes semantic approval or affects a subsequent period.
+function skP266DraftAudioSprint_(task){
+  return /^P266-L(?:01|03|04)$/.test(String(task||""));
+}
 function soulkeyNextTranslateGroup_(texts,lang){
   if(texts.length===1)return [String(LanguageApp.translate(texts[0],"en",lang)||"").trim()];
   const tag="ZXQ"+Utilities.getUuid().replace(/-/g,"").slice(0,10).toUpperCase()+"QXZ";
@@ -849,7 +854,9 @@ function soulkeyNextCoordinator(){
       if(verified&&result&&result.ok===true&&!productive&&!result.pending_audio&&!(result.blockers||[]).length)
         props.setProperty(auditKey,JSON.stringify({period:verified.period,at:Date.now()}));
       let idlePolls=Number(props.getProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS")||0);
-      if(productive){idlePolls=0;wakeAfter=true;}
+      if(productive){idlePolls=0;wakeAfter=true;
+        if(phase===0&&result&&Array.isArray(result.active_lessons)&&result.active_lessons.some(skP266DraftAudioSprint_))props.setProperty(phaseKey,"audio");
+      }
       else if(result&&result.ok===true&&Number(result.pending_audio||0)>0&&idlePolls<3){idlePolls++;wakeAfter=true;}
       props.setProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS",String(idlePolls));
       // Prioritize draining already published audio, without repeated dispatch.

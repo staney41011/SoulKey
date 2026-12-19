@@ -579,8 +579,8 @@ function skAudioCompletion_(task,lang,tag,nonce){
   // A second callback or watchdog may be running: the existing script lock
   // makes import idempotent, and an obsolete source is always rejected.
   let r;try{r=soulkeyNextAudioTick(task,lang,null,tag);}catch(_){return {ok:false,reason:"import_deferred"};}
-  const result={ok:!!r.ok,status:String(r.status||""),imported:Number(r.imported||0),classroom_playback:String(r.classroom_playback||""),share_ready:!!r.share_ready,reason:String(r.reason||"").slice(0,150)};
-  const done=result.ok&&(result.status==="needs_review"||(result.status==="done"&&result.classroom_playback==="copied"&&(!skShareModern_(task)||result.share_ready)));
+  const result={ok:!!r.ok,status:String(r.status||""),imported:Number(r.imported||0),classroom_playback:String(r.classroom_playback||""),share_ready:!!r.share_ready,draft_delivery:!!r.draft_delivery,reason:String(r.reason||"").slice(0,150)};
+  const done=result.ok&&(result.status==="needs_review"||(result.status==="done"&&result.classroom_playback==="copied"&&(!skShareModern_(task)||result.share_ready||result.draft_delivery)));
   if(done){grant.result=result;grant.expires=Math.min(Number(grant.expires),Date.now()+60*60*1000);props.setProperty(key,JSON.stringify(grant));}
   else if(result.reason==="source_revision_changed")props.deleteProperty(key);
   if(result.reason!=="source_revision_changed")soulkeyNextWake_("audio_completion");
@@ -638,8 +638,13 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
     });
     if(!focusTask&&!focusLanguage&&lanes.length){
       const previous=String(props.getProperty(cursorKey)||"");
-      const next=lanes.findIndex(function(x){return x.key===previous;})+1;
-      lanes=lanes.slice(next).concat(lanes.slice(0,next));
+      if(sources.length&&Number(sources[0].period)===266){
+        const order={"P266-L01":0,"P266-L04":1,"P266-L03":2};
+        lanes.sort(function(a,b){return (order[a.lesson.task]??99)-(order[b.lesson.task]??99);});
+      }else{
+        const next=lanes.findIndex(function(x){return x.key===previous;})+1;
+        lanes=lanes.slice(next).concat(lanes.slice(0,next));
+      }
     }
     for(let i=0;i<lanes.length;i++){
         if(i>0 && Date.now()-started>90000)
@@ -664,9 +669,10 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
           if(focusTask&&focusLanguage)return {ok:false,task:lesson.task,lang:lang,reason:"current_source_not_ready"};
           continue;
         }
-        // P262+: a DRAFT may be used for preview, but never issue a
-        // production MP3 before this exact revision passes risk-based QA.
-        if(Number(lesson.period)>=262 && lang!=="en" &&
+        // Explicit current-week exception: complete current DRAFTs may be
+        // synthesized as unverified audio. Formal share index remains gated.
+        const draftSprint=skP266DraftAudioSprint_(lesson.task)&&lang!=="en"&&requested.review==="not_approved";
+        if(Number(lesson.period)>=262 && lang!=="en" && !draftSprint &&
            ["approved_risk_based_not_full","approved_full_semantic","approved_modal_best_effort"].indexOf(requested.review)<0){
           Logger.log("[NEXT-AUDIO] "+lesson.task+"/"+lang+
             " awaiting current Gemma4 QA; not publishable");
@@ -676,7 +682,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
         }
         try{
           skAudioSaveSource_(lesson,lang,requested);
-          if(skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang))
+          if(!draftSprint&&skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang))
             skShareSaveManuscript_(lesson,lang,requested);
         }catch(e){
           Logger.log("[NEXT-AUDIO] source archive "+lesson.task+" "+lang+": "+
@@ -707,7 +713,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
             // of copies that were already verified. Repair at most eight
             // missing copies plus one periodic recheck per audio tick.
             // Rebuild the derived index directly if current proofs already exist.
-            if(receipt.status==="done"&&skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang)){
+            if(!draftSprint&&receipt.status==="done"&&skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang)){
               try{if(skSharePublish_(lesson,lang,receipt,requested)){repaired++;if(focusTask&&focusLanguage)return {ok:true,task:lesson.task,lang:lang,status:"done",imported:0,queued:0,repaired:1,classroom_playback:"copied",share_ready:true};continue;}}catch(e){Logger.log("[SHARE-REPAIR] "+String(e&&e.message||e).slice(0,100));}
             }
             if(playbackAttempts<9){
@@ -726,20 +732,20 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
               // even when an old receipt (e.g. legacy 柬文/西班牙 folder)
               // was checked recently. The copy helper remains idempotent.
               const due=!!(focusTask && focusLanguage) ||
-                (skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang)) || !same ||
+                (!draftSprint&&skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang)) || !same ||
                 !Number.isFinite(verifiedAt) ||
                 Date.now()-verifiedAt>24*60*60*1000;
-              const missingIndex=skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang);
+              const missingIndex=!draftSprint&&skShareModern_(lesson.task)&&!skShareReadEntry_(lesson.task,lang);
               if(due && (!same || missingIndex || periodicPlaybackChecks<1)){
                 playbackAttempts++;
                 if(same&&!missingIndex)periodicPlaybackChecks++;
                 try{
                   const copy=skPlaybackEnsure_(lesson,lang,receipt,requested,
                     byTask[lesson.task]);
-                  if(copy.ok&&skShareModern_(lesson.task)&&skSharePublish_(lesson,lang,receipt,requested)&&missingIndex)repaired++;
+                  if(!draftSprint&&copy.ok&&skShareModern_(lesson.task)&&skSharePublish_(lesson,lang,receipt,requested)&&missingIndex)repaired++;
                   if(focusTask&&focusLanguage)return {ok:!!copy.ok,task:lesson.task,lang:lang,
                     status:receipt.status,imported:0,queued:0,
-                    classroom_playback:copy.ok?"copied":"pending",share_ready:!!(copy.ok&&skShareReadEntry_(lesson.task,lang)),reason:copy.reason||""};
+                    classroom_playback:copy.ok?"copied":"pending",draft_delivery:draftSprint&&!!copy.ok,share_ready:!!(copy.ok&&skShareReadEntry_(lesson.task,lang)),reason:copy.reason||""};
                 }catch(error){
                   Logger.log("[PLAYBACK] retry next tick "+
                     lesson.task+"/"+lang+" "+
@@ -762,7 +768,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
               const mirrored=skPlaybackEnsure_(lesson,lang,imported,
                 requested,byTask[lesson.task]);
               playback=mirrored.ok?"copied":"pending";
-              if(mirrored.ok&&skShareModern_(lesson.task))skSharePublish_(lesson,lang,imported,requested);
+              if(!draftSprint&&mirrored.ok&&skShareModern_(lesson.task))skSharePublish_(lesson,lang,imported,requested);
             }catch(error){
               // Important: a copy permission or naming failure may not
               // reclassify an otherwise valid SoulKey original MP3/WAV.
@@ -773,7 +779,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
             }
             return {ok:true,imported:1,queued:dispatched,repaired:repaired,pending_audio:pendingAudio,
               task:lesson.task,lang:lang,status:imported.status,
-              classroom_playback:playback,share_ready:!!skShareReadEntry_(lesson.task,lang)};
+              classroom_playback:playback,draft_delivery:draftSprint&&playback==="copied",share_ready:!!skShareReadEntry_(lesson.task,lang)};
           }
            // A completion callback may only import the existing exact release.
            // In particular, never use it to dispatch or re-dispatch TTS.
@@ -854,7 +860,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
             attempts:attempts+1
           });
           dispatched++;
-          if(dispatched>=2)return {ok:true,queued:dispatched,
+          if(dispatched>=(skP266DraftAudioSprint_(lesson.task)?8:2))return {ok:true,queued:dispatched,
             imported:0,repaired:repaired,pending_audio:pendingAudio,task:lesson.task,lang:lang};
         }catch(e){
           Logger.log("[NEXT-AUDIO] dispatch/import "+

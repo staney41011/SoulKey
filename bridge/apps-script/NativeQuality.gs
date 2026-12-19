@@ -515,6 +515,10 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
       return a.task.localeCompare(b.task);
     });
     if(!lessons.length)return {ok:true,reviewed:0,reason:"no_p261_english_final"};
+    if((focusTask&&skP266DraftAudioSprint_(focusTask))||
+       (!focusTask&&lessons.some(function(x){return skP266DraftAudioSprint_(x.task);})&&
+        Math.max.apply(null,lessons.map(function(x){return Number(x.period);}))===266))
+      return {ok:true,reviewed:0,reason:"p266_draft_audio_sprint"};
     if(expectedRevision && (lessons.length!==1 ||
        soulkeyNextSha_(JSON.stringify(lessons[0].segments))!==expectedRevision))
       return {ok:false,reason:"source_revision_changed"};

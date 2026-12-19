@@ -112,26 +112,31 @@ def parse_result(raw,item_id):
     except (ValueError,TypeError,AttributeError):
         return None
 
-def bridge(action,job_id,result=None,error=None,task_id=None):
+def bridge(action,job_id,result=None,error=None,task_id=None,lang=None):
     # Fixed previously deployed owner Web App; reject any alternate destination.
     url="https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec"
     key=os.environ.get("SOULKEY_AUDIO_RECONCILE_KEY","")
     if not key: raise RuntimeError("bridge_auth_missing")
     p={"action":"audio_reconcile","native_sheets_action":action,"audio_key":key,"job_id":job_id}
-    if task_id is not None:p["native_sheets_task"]=task_id
+    if action=="audio":
+        p.pop("native_sheets_action",None)
+        p.update(native_audio_task=task_id,native_audio_lang=lang)
+    elif task_id is not None:p["native_sheets_task"]=task_id
     if result is not None:p["result"]=json.dumps(result,ensure_ascii=False,separators=(",",":"))
     if error:p["error"]=error
     # Responses may contain private lesson text; never log their body.
     last_issue="bridge_unavailable"
     # Retain completed inference in the same worker while the Apps Script
     # lock is busy. The standard claim/status retries remain short.
-    delays=(0,8,16,30,45,60,90) if action=="modal_qa_submit" else (0,8,15) if action=="tick" else (0,2,5)
+    delays=(0,8,16,30,45,60,90) if action=="modal_qa_submit" else (0,8,15) if action in {"tick","audio"} else (0,2,5)
     for delay in delays:
         if delay:time.sleep(delay)
         try:
             with urllib.request.urlopen(urllib.request.Request(url,data=urllib.parse.urlencode(p).encode(),method="POST"),timeout=300 if action=="tick" else 45 if action=="modal_qa_submit" else 90) as r:
                 v=json.loads(r.read())
             if v.get("ok"):return v
+            if action=="audio" and v.get("reason") in {"current_source_not_ready","awaiting_current_qa"}:
+                return v
             if v.get("reason")=="busy" or (action=="tick" and (v.get("result") or {}).get("reason")=="busy"):
                 last_issue="bridge_busy"
                 continue
@@ -196,12 +201,33 @@ def sprint_translations():
             # shared Apps Script lock before the next initial-translation batch.
             time.sleep(18)
 
+def sprint_audio():
+    # Re-check every complete language using the existing signed audio route.
+    # A current complete draft is required; partial drafts are never voiced.
+    deadline=time.monotonic()+16*60
+    for _ in range(4):
+        for task in ("P266-L01","P266-L04","P266-L03"):
+            for lang in ("es","id","km","vi","th"):
+                if time.monotonic()>deadline:return
+                try:
+                    response=bridge("audio","",task_id=task,lang=lang)
+                    state=str(response.get("reason") or response.get("status") or "")
+                    safe=state if state in {"current_source_not_ready","existing_run_active","queued","done","needs_review","ready_or_jobs_in_progress","awaiting_current_qa"} else ""
+                    print("P266_DRAFT_AUDIO "+task+"/"+lang+" queued="+str(int(response.get("queued") or 0))+" imported="+str(int(response.get("imported") or 0))+" state="+safe,flush=True)
+                except RuntimeError as exc:
+                    print("P266_DRAFT_AUDIO_DEFERRED "+task+"/"+lang+" "+str(exc),flush=True)
+                time.sleep(2)
+        time.sleep(30)
+
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--mode",choices=["smoke","job","activate","status","sprint"],required=True)
+    parser.add_argument("--mode",choices=["smoke","job","activate","status","sprint","audio_sprint"],required=True)
     parser.add_argument("--job-id",default="")
     args=parser.parse_args()
     try:
+        if args.mode=="audio_sprint":
+            sprint_audio()
+            return
         if args.mode=="sprint":
             sprint_translations()
             return

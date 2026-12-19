@@ -107,3 +107,14 @@ assert.equal(best.payload.segments[0].text,candidate1.text);
 assert.equal(ctx.skShareApprovedReview_(future.task,"es",best.review),true);
 assert.equal(ctx.skShareApprovedReview_(now.task,"es",best.review),false);
 console.log("PASS C fallback exact selected manuscript and TTS release, distinct scope");
+
+// Current-week initial drafts stay unapproved, even when approved to synthesize.
+const sprintLesson={...lesson,task:"P266-L01",period:266};
+ctx.readJsonFile_=()=>null;
+const sprintAudio=ctx.skAudioPayload_(sprintLesson,"es",[]);
+assert(sprintAudio);
+assert.equal(sprintAudio.review,"not_approved");
+assert.equal(ctx.skP266DraftAudioSprint_(sprintLesson.task),true);
+assert.equal(ctx.skP266DraftAudioSprint_("P267-L01"),false);
+assert.equal(sprintAudio.payload.segments[0].text,translated[0].text);
+console.log("PASS draft audio keeps semantic review unapproved");

@@ -26,6 +26,11 @@ ctx.soulkeyNextSelectedCodes_=()=>["es"];
 ctx.skNQTerms_=()=>[];
 ctx.skNQDraft_=()=>draft;
 ctx.skNQCallBatch_=()=>{throw Error("Gemini must never be used for P266+");};
+assert.equal(ctx.skP266DraftAudioSprint_(lesson.task),true);
+assert.equal(ctx.skP266DraftAudioSprint_("P267-L04"),false);
+assert.equal(ctx.soulkeyNextQAOneBatch_(lesson.task,"es").reason,"p266_draft_audio_sprint");
+// Exercise the ordinary QA path under a future/restored QA configuration.
+ctx.skP266DraftAudioSprint_=()=>false;
 const reportName="sheets.qa.native.es.json";
 const oldA={grade:"A",review_model:"legacy-model",corrected_text:""};
 files[reportName]={task_id:lesson.task,lang:"es",source_file_id:"source",draft_file_id:"draft",
