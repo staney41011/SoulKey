@@ -271,6 +271,7 @@ function skNQCallBatch_(lang,items,options){
 function skNQDecisionApproved_(d,fullReview){
   if(!d)return false;
   if(!fullReview)return ["A","B_verified","B_editorial"].includes(d.grade);
+  if(d.grade==="B_auto")return d.review_provider==="modal"&&d.review_model==="google/gemma-4-26B-A4B-it"&&d.approval_policy==="modal_single_model_structural_v1"&&!!String(d.corrected_text||"").trim();
   if(!String(d.review_model||"").trim())return false;
   const producer=String(d.candidate_model||"").trim(),verifier=String(d.verified_model||"").trim();
   return d.grade==="A"||(d.grade==="B_verified"&&!!String(d.corrected_text||"").trim()&&
@@ -295,7 +296,8 @@ function skNQReportApproved_(lesson,report){
   return lesson.segments.every(function(s){
     const a=map[String(s.id)],d=decisions[String(s.id)]||{};
     return a&&a.selected_for_ai&&Array.isArray(a.hard_errors)&&!a.hard_errors.length&&
-      skNQDecisionApproved_(d,true);
+      skNQDecisionApproved_(d,true)&&
+      (d.grade!=="B_auto"||skModalQACandidateValid_({source:s.text,glossary:a.glossary},d.corrected_text));
   });
 }
 function skNQSummary_(audits,decisions,fullReview){
@@ -319,8 +321,9 @@ function skNQSummary_(audits,decisions,fullReview){
     blocked_segment_ids:Array.from(new Set(hard.concat(incomplete)
       .map(function(a){return a.id;}))).sort(function(a,b){return a-b;}),
     human_reviewed_pass:selected.filter(function(a){return !!(decisions[String(a.id)]||{}).human_verified;}).length,
+    single_model_auto_corrected_count:selected.filter(function(a){const d=decisions[String(a.id)]||{};return d.grade==="B_auto"&&skNQDecisionApproved_(d,true);}).length,
     corrected_ids:Object.keys(decisions).filter(function(id){
-      return ["B_verified","B_editorial"].indexOf(decisions[id].grade)>=0;
+      return ["B_verified","B_editorial","B_auto"].indexOf(decisions[id].grade)>=0;
     }).map(Number)};
 }
 /**
@@ -553,6 +556,13 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
         const decisions=old.decisions||{};
         const now=Date.now();
         const fullReview=skNQFullReview_(lesson);
+        if(fullReview){
+          const dispatched=skModalQADispatch_(lesson,lang,draft,old,review,audits);
+          if(dispatched)return dispatched;
+          const modalSummary=skNQSummary_(audits,decisions,true);
+          if(modalSummary.state!=="approved_risk_based")blockers.push({task:lesson.task,lang:lang,blocked_ids:modalSummary.blocked_segment_ids||[]});
+          continue;
+        }
         const pending=audits.filter(function(x){
           return x.selected_for_ai&&!x.hard_errors.length&&skNQInitialNeeded_(decisions[String(x.id)],fullReview);
         });
@@ -665,3 +675,4 @@ function soulkeyNextQATick(){
       return n+Number(x.reviewed||0);
     },0),last:outcomes.length?outcomes[outcomes.length-1]:null};
 }
+

@@ -235,11 +235,14 @@
       pending_translation:"待 Sheets 初譯",
       pending_qa:"等待 AI 驗收",
       stale_qa:"原文或詞庫已更新，需重審",
-      needs_review:"AI 自動修正／複驗",
+      needs_review:"AI 自動驗收／修正",
       approved_risk_based:"QA 通過",
       draft_revision_error:"初譯版本不一致"
     };
-    const base=m[item.qa_state]||String(item.qa_state||"未開始");
+    const modal=item.qa_policy==="modal_single_model_structural_v1"&&item.qa_state!=="approved_risk_based";
+    const base=modal&&item.qa_job_state==="queued"?"Modal 驗收中":
+      modal&&item.qa_job_state==="deferred"?"Modal 自動重試":
+      m[item.qa_state]||String(item.qa_state||"未開始");
     return base+(item.qa_required?
       " "+item.qa_reviewed+"/"+item.qa_required+" 段":"");
   }
@@ -304,7 +307,7 @@
       " 語｜QA 通過 "+countLabel(info.qa_done,info.qa_required)+
       " 語｜正式 MP3 "+countLabel(info.audio_done,info.audio_required)+
       " 語｜正式交付 "+countLabel((info.languages||[]).filter(x=>x.audio_selected&&x.share_ready).length,info.audio_required)+
-      (full?" 語。品質審核為全文逐段 AI 語意驗收；必要時明確記錄人工覆核。":" 語。品質審核為「風險段落＋抽樣」，不是全文逐段語意驗收。");
+      (full?" 語。品質審核為全文逐段 AI 語意驗收及自動修正；未通過段落自動排程重試。":" 語。品質審核為「風險段落＋抽樣」，不是全文逐段語意驗收。");
     if(blocker)blocker.textContent=info.can_publish?
       "所有已選語言的文字與正式 MP3 版本一致，正式發布由中央自動接續。":
       ((info.blockers||[]).length?
@@ -580,3 +583,4 @@
     init(requestFn,submitFn){request=requestFn;submit=submitFn;}
   };
 })(window);
+

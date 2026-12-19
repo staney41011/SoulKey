@@ -113,6 +113,10 @@ function doPost(e) {
       // reconciliation key. Never expose the ScriptApp trigger controls publicly.
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
+      if(nativeSheetsAction==="modal_qa_enable")return json_(soulkeyModalQAEnable());
+      if(["modal_qa_claim","modal_qa_submit","modal_qa_fail","modal_qa_status"].indexOf(nativeSheetsAction)>=0){
+        return json_(skModalQAWorker_(nativeSheetsAction,e.parameter||{}));
+      }
       if(nativeSheetsAction==="import_modal_polish_p266l03"){
         return json_(soulkeyImportModalPolishP266L03_(e.parameter||{}));
       }
@@ -494,6 +498,13 @@ function doPost(e) {
         if(!/^P\d+-L\d+$/.test(sheetQATask) ||
            Number((sheetQATask.match(/^P(\d+)-/)||[])[1]||0)<260){
           return json_({ok:false,error:"invalid_sheet_quality_task"});
+        }
+        if(Number((sheetQATask.match(/^P(\d+)-/)||[])[1])>=266){
+          const selectedNative=selected.filter(function(l){return soulkeyNextSelectedCodes_(sheetQATask,"translation").indexOf(l)>=0;});
+          if(!selectedNative.length)return json_({ok:false,stage:"sheet_qa",reason:"language_not_selected"});
+          const result=soulkeyNextQAOneBatch_(sheetQATask,selectedNative[0]);
+          return json_({ok:!!result.ok,stage:"sheet_qa",task_id:sheetQATask,
+            queued:!!result.queued,reason:result.reason||result.error||""});
         }
         const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
         if(!token) return json_({ok:false,error:"github_token_missing"});
@@ -1588,6 +1599,11 @@ function soulkeyAutoSheetQualityReconcile_(languages) {
             "-google-translate-DRAFT.json");
       });
       if(!complete.length)continue;
+      if(Number(task.period)>=266){
+        const result=soulkeyNextQAOneBatch_(task.id,null);
+        return {ok:!!result.ok,stage:"sheet_qa",task_id:task.id,queued:!!result.queued,
+          reason:result.reason||result.error||""};
+      }
       // A later language can start QA without waiting for the previous
       // language's one-hour cooldown. Repeated identical selections dedupe.
       const signature=complete.slice().sort().join("_");
@@ -7794,3 +7810,4 @@ function soulkeyImportModalPolishP266L03_(p){
   }catch(e){return {ok:false,task_id:id,reason:String(e&&e.message||e).slice(0,160)};}
   finally{lock.releaseLock();}
 }
+

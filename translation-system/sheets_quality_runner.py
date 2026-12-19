@@ -302,6 +302,9 @@ def main():
                         help="Maximum Gemma API calls per execution, not per language")
     parser.add_argument("--gate-only",action="store_true")
     args=parser.parse_args()
+    period=int(args.task_id.split("-")[0][1:])
+    if period>=266:
+        parser.error("P266+ uses the native Modal QA route; legacy Gemini QA disabled")
     requested=list(dict.fromkeys(x.strip() for x in args.langs.split(",") if x.strip()))
     if not requested or any(x not in LANG_CODES for x in requested):
         parser.error("Unknown target language code")
@@ -335,3 +338,4 @@ def main():
 
 if __name__=="__main__":
     raise SystemExit(main())
+

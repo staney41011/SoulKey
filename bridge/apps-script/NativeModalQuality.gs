@@ -1,0 +1,208 @@
+/**
+ * P266+ single-model, asynchronous Modal QA. Existing approved decisions and
+ * historical deliveries remain valid; B_auto never claims independent review.
+ * The existing authenticated audio_reconcile route carries scoped work only.
+ */
+const SK_MODAL_QA_MODEL="google/gemma-4-26B-A4B-it";
+const SK_MODAL_QA_POLICY="modal_single_model_structural_v1";
+const SK_MODAL_QA_ACTIVE="SOULKEY_MODAL_QA_ACTIVE_V1";
+const SK_MODAL_QA_PAUSE="SOULKEY_MODAL_QA_PAUSE_UNTIL_V1";
+const SK_MODAL_QA_MAX_ITEMS=48;
+const SK_MODAL_QA_LEASE_MS=45*60*1000;
+const SK_MODAL_QA_WORKFLOW="soulkey_modal_qa.yml";
+
+function skModalQAReady_(){
+  return PropertiesService.getScriptProperties().getProperty("SOULKEY_MODAL_QA_ENABLED")==="yes";
+}
+function soulkeyModalQAEnable(){
+  const props=PropertiesService.getScriptProperties();
+  props.setProperty("SOULKEY_MODAL_QA_ENABLED","yes");
+  if(typeof soulkeyNextWake_==="function")soulkeyNextWake_("modal_qa_enabled");
+  return {ok:true,mode:SK_MODAL_QA_POLICY,enabled:true};
+}
+function skModalQAReadActive_(props){
+  try{return JSON.parse(props.getProperty(SK_MODAL_QA_ACTIVE)||"null");}catch(_){return null;}
+}
+function skModalQAValidJob_(p,id){
+  return !!(p&&String(p.job_id)===String(id)&&/^[-a-f0-9]{36}$/.test(String(id))&&
+    Number(p.expires_ms)>Date.now()&&/^P[0-9]+-L[0-9]+$/.test(p.task)&&
+    SK_NEXT_LANGS.indexOf(p.lang)>=0);
+}
+function skModalQAReportName_(lang){return "sheets.qa.native."+lang+".json";}
+function skModalQARequestName_(lang){return "sheets.modal_qa.request."+lang+".json";}
+function skModalQACandidateValid_(item,text){
+  if(!skNQCandidateValid_(item,text))return false;
+  // Numeric comparisons are conservative: retain every explicit Arabic
+  // numeral from the authoritative source; do not silently add others.
+  const nums=function(s){return (String(s||"").match(/[0-9]+(?:[.,][0-9]+)*/g)||[]).map(String).sort();};
+  const source=nums(item.source),target=nums(text);
+  if(source.length||target.length){
+    if(JSON.stringify(source)!==JSON.stringify(target))return false;
+  }
+  return true;
+}
+function skModalQADecision_(prior,item,answer,now){
+  prior=prior||{};
+  const attempts=Number(prior.repair_attempts||0)+1;
+  const base={review_model:SK_MODAL_QA_MODEL,review_provider:"modal",
+    approval_policy:SK_MODAL_QA_POLICY,reason:String(answer.reason||"").slice(0,500),
+    repair_attempts:attempts,next_retry_ms:0};
+  if(answer.grade==="A"&&skModalQACandidateValid_(item,item.target)){
+    return Object.assign(base,{grade:"A",corrected_text:""});
+  }
+  if(answer.grade==="B"&&skModalQACandidateValid_(item,answer.corrected_text)){
+    return Object.assign(base,{grade:"B_auto",corrected_text:String(answer.corrected_text).trim(),
+      candidate_model:SK_MODAL_QA_MODEL});
+  }
+  // Exponential cooldown with bounded per-segment attempt rate. Never release
+  // C; it can retry automatically the next day after four unsuccessful reviews.
+  const wait=attempts%4===0?24*60:Math.min(60,5*Math.pow(2,(attempts-1)%4));
+  return Object.assign(base,{grade:"C",corrected_text:"",
+    last_candidate:String(answer.corrected_text||prior.last_candidate||"").slice(0,12000),
+    next_retry_ms:now+wait*60000});
+}
+function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
+  const en={},target={},pos={};
+  lesson.segments.forEach(function(s,i){en[String(s.id)]=s;pos[String(s.id)]=i;});
+  draft.segments.forEach(function(s){target[String(s.id)]=s;});
+  const eligible=audits.filter(function(a){
+    const d=decisions[String(a.id)]||{};
+    return a.selected_for_ai&&!a.hard_errors.length&&!skNQDecisionApproved_(d,true)&&
+      Number(d.next_retry_ms||0)<=now;
+  });
+  // First pass before repeated repairs. One difficult segment cannot starve
+  // as-yet unreviewed segments of the same language.
+  eligible.sort(function(a,b){
+    const x=decisions[String(a.id)],y=decisions[String(b.id)];
+    return Number(!!x)-Number(!!y)||Number(x&&x.repair_attempts||0)-Number(y&&y.repair_attempts||0)||
+      pos[String(a.id)]-pos[String(b.id)];
+  });
+  return eligible.slice(0,SK_MODAL_QA_MAX_ITEMS).map(function(a){
+    const key=String(a.id),d=decisions[key]||{},ix=pos[key];
+    const context=[ix-1,ix+1].filter(function(i){return i>=0&&i<lesson.segments.length;}).map(function(i){
+      const neighbor=lesson.segments[i];
+      return {side:i<ix?"previous":"next",source:String(neighbor.text||"").slice(0,400),
+        target:String((target[String(neighbor.id)]||{}).text||"").slice(0,400)};
+    });
+    // Prior Gemini proposals are only information; Modal re-evaluates the actual
+    // draft against English and aligned Chinese. No unreviewed proposal is imported.
+    return {id:a.id,source:en[key].text,target:target[key].text,
+      chinese_reference:en[key].chinese_reference,context:context,
+      risk_flags:a.risk_flags,glossary:a.glossary,
+      previous_feedback:String(d.reason||"").slice(0,500),
+      previous_candidate:String(d.corrected_text||d.last_candidate||"").slice(0,12000)};
+  });
+}
+function skModalQADispatch_(lesson,lang,draft,old,review,audits){
+  const props=PropertiesService.getScriptProperties(),now=Date.now();
+  if(!skModalQAReady_())return {ok:true,reviewed:0,reason:"modal_qa_waiting_activation"};
+  if(Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>now)return {ok:true,reviewed:0,reason:"modal_qa_budget_or_retry_cooldown"};
+  const active=skModalQAReadActive_(props);
+  if(active&&Number(active.expires_ms)>now)return {ok:true,reviewed:0,reason:"modal_qa_job_active"};
+  if(active)props.deleteProperty(SK_MODAL_QA_ACTIVE);
+  const decisions=old.decisions||{};
+  const items=skModalQASelect_(lesson,lang,draft.draft,audits,decisions,now);
+  if(!items.length)return null;
+  const job={job_id:Utilities.getUuid(),task:lesson.task,lang:lang,
+    revision_key:review.key,source_file_id:lesson.source_file_id,draft_file_id:draft.id,
+    folder_id:lesson.folder.getId(),expires_ms:now+SK_MODAL_QA_LEASE_MS};
+  const request={job_id:job.job_id,task_id:lesson.task,language:lang,
+    revision_key:review.key,model:SK_MODAL_QA_MODEL,items:items};
+  writeTextFile_(lesson.folder,skModalQARequestName_(lang),JSON.stringify(request),"application/json");
+  // Store only nonsecret identity in properties. The worker uses the existing
+  // secret-authenticated route, never a public workflow input as a credential.
+  props.setProperty(SK_MODAL_QA_ACTIVE,JSON.stringify(job));
+  old.decisions=decisions;old.audits=audits;old.glossary_snapshot=review.terms;
+  old.last_error="";old.modal_job={id:job.job_id,items:items.length,state:"queued"};
+  old.updated_at=soulkeyNextNow_();
+  old.summary=skNQSummary_(audits,decisions,true);old.state=old.summary.state;
+  writeTextFile_(lesson.folder,skModalQAReportName_(lang),JSON.stringify(old,null,2),"application/json");
+  let sent;
+  try{
+    const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
+    if(!token)throw Error("github_token_missing");
+    sent=dispatchWorkflow_(token,SK_MODAL_QA_WORKFLOW,{mode:"job",job_id:job.job_id});
+    // A network failure may be ambiguous: preserve lease until expiration to
+    // avoid a duplicate GPU dispatch. Definitive rejection is safe to retry later.
+    if(!sent.ok)throw Error("modal_qa_dispatch_rejected");
+  }catch(e){
+    old.last_error="modal_qa_dispatch_failed";
+    old.modal_job.state="dispatch_unconfirmed";
+    writeTextFile_(lesson.folder,skModalQAReportName_(lang),JSON.stringify(old,null,2),"application/json");
+    return {ok:false,reviewed:0,error:"modal_qa_dispatch_failed"};
+  }
+  return {ok:true,reviewed:0,queued:1,task:lesson.task,lang:lang,reason:"modal_qa_dispatched"};
+}
+// Called ONLY after the existing audio_reconcile secret has been verified.
+function skModalQAWorker_(action,p){
+  const props=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
+  if(!lock.tryLock(5000))return {ok:false,reason:"busy"};
+  let wake=false;
+  try{
+    const job=skModalQAReadActive_(props);
+    if(action==="modal_qa_status")return {ok:true,enabled:skModalQAReady_(),policy:SK_MODAL_QA_POLICY,
+      active:job?{task:job.task,lang:job.lang,expires_ms:job.expires_ms}:null,
+      pause_until_ms:Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)};
+    if(!skModalQAReady_()||!skModalQAValidJob_(job,p.job_id))return {ok:false,reason:"job_not_current"};
+    const folder=DriveApp.getFolderById(job.folder_id);
+    const req=readJsonFile_(folder,skModalQARequestName_(job.lang));
+    if(!req||req.job_id!==job.job_id||req.revision_key!==job.revision_key||
+       req.task_id!==job.task||req.language!==job.lang||req.model!==SK_MODAL_QA_MODEL||
+       !Array.isArray(req.items)||req.items.length>SK_MODAL_QA_MAX_ITEMS)return {ok:false,reason:"request_mismatch"};
+    if(action==="modal_qa_claim")return {ok:true,request:req};
+    const old=readJsonFile_(folder,skModalQAReportName_(job.lang));
+    if(!old||old.revision_key!==job.revision_key||old.task_id!==job.task||
+       old.lang!==job.lang||old.source_file_id!==job.source_file_id||
+       !old.modal_job||old.modal_job.id!==job.job_id)return {ok:false,reason:"report_mismatch"};
+    if(action==="modal_qa_fail"){
+      const error=String(p.error||"modal_qa_worker_failed");
+      const safe=/^(modal_budget_guard_stop|modal_api_missing|modal_credentials_not_configured|modal_qa_worker_failed|modal_qa_no_valid_results|model_unavailable|model_timeout)$/.test(error)?error:"modal_qa_worker_failed";
+      old.last_error=safe;old.updated_at=soulkeyNextNow_();old.modal_job.state="deferred";
+      writeTextFile_(folder,skModalQAReportName_(job.lang),JSON.stringify(old,null,2),"application/json");
+      props.setProperty(SK_MODAL_QA_PAUSE,String(Date.now()+(safe==="modal_budget_guard_stop"?24*60:10)*60000));
+      props.deleteProperty(SK_MODAL_QA_ACTIVE);
+      return {ok:true,reason:"retry_scheduled"};
+    }
+    let result;
+    try{result=JSON.parse(String(p.result||""));}catch(_){return {ok:false,reason:"invalid_result"};}
+    if(!result||result.job_id!==job.job_id||result.revision_key!==job.revision_key||
+       result.model!==SK_MODAL_QA_MODEL||!Array.isArray(result.items)||
+       !result.items.length||result.items.length>req.items.length)return {ok:false,reason:"result_mismatch"};
+    const input=Object.fromEntries(req.items.map(function(x){return [String(x.id),x];})),seen={};
+    for(const x of result.items){
+      const id=String(x.id);
+      if(!Number.isInteger(x.id)||!input[id]||seen[id]||!["A","B","C"].includes(x.grade)||
+         typeof x.reason!=="string"||typeof x.corrected_text!=="string"||
+         x.reason.length>2000||x.corrected_text.length>12000||
+         (x.grade==="B"&&!x.corrected_text.trim()))return {ok:false,reason:"invalid_result_item"};
+      seen[id]=true;
+    }
+    // Re-read authoritative current English/draft/glossary; no stale-result
+    // overwrite, no trust in the request digest alone.
+    const lesson=soulkeyNextSources_(job.task,true).find(function(x){return x.task===job.task;});
+    if(!lesson||lesson.source_file_id!==job.source_file_id){props.deleteProperty(SK_MODAL_QA_ACTIVE);return {ok:false,reason:"source_revision_changed"};}
+    const draft=skNQDraft_(lesson,job.lang);
+    if(!draft||draft.id!==job.draft_file_id){props.deleteProperty(SK_MODAL_QA_ACTIVE);return {ok:false,reason:"source_revision_changed"};}
+    const review=skNQRevision_(lesson,job.lang,draft.draft,skNQTerms_(),old);
+    if(!review.current||review.key!==job.revision_key){props.deleteProperty(SK_MODAL_QA_ACTIVE);return {ok:false,reason:"source_revision_changed"};}
+    const audits=skNQRisks_(lesson,draft.draft,job.lang,review.terms),decisions=old.decisions||{};
+    const auditBy=Object.fromEntries(audits.map(function(x){return [String(x.id),x];}));
+    let processed=0;
+    result.items.forEach(function(answer){
+      const id=String(answer.id),a=auditBy[id];
+      if(!a||a.hard_errors.length||skNQDecisionApproved_(decisions[id],true))return;
+      decisions[id]=skModalQADecision_(decisions[id],input[id],answer,Date.now());processed++;
+    });
+    old.decisions=decisions;old.audits=audits;old.glossary_snapshot=review.terms;
+    old.summary=skNQSummary_(audits,decisions,true);old.state=old.summary.state;
+    old.review_scope=old.summary.review_scope;old.version="native-modal-single-model-qa-v1";
+    old.review_models=Array.from(new Set(Object.values(decisions).map(function(d){return d.review_model;}).filter(Boolean)));
+    old.last_error="";old.updated_at=soulkeyNextNow_();old.modal_job.state="applied";old.modal_job.processed=processed;
+    writeTextFile_(folder,skModalQAReportName_(job.lang),JSON.stringify(old,null,2),"application/json");
+    props.deleteProperty(SK_MODAL_QA_ACTIVE);wake=true;
+    return {ok:true,processed:processed,progress:old.summary.model_reviewed_pass+"/"+old.summary.model_review_required};
+  }finally{
+    lock.releaseLock();
+    if(wake&&typeof soulkeyNextWake_==="function")soulkeyNextWake_("modal_qa_result");
+  }
+}

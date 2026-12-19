@@ -1,5 +1,5 @@
 const fs=require("fs"),vm=require("vm"),assert=require("assert");
-const files=["NativeAudio.gs","NativeNext.gs","NativeQuality.gs","NativePlayback.gs"];
+const files=["NativeAudio.gs","NativeNext.gs","NativeQuality.gs","NativePlayback.gs","NativeModalQuality.gs"];
 function permutations(xs){
   if(xs.length===0)return [[]];
   return xs.flatMap((x,i)=>permutations(xs.filter((_,j)=>i!==j)).map(rest=>[x,...rest]));
@@ -23,4 +23,5 @@ for(const order of permutations(files)){
   assert.equal(langs.length,16);
   assert.equal(typeof context.soulkeyRecoveryAuthorize,"function");
 }
-console.log("PASS all 24 Apps Script global load orders and 16 language parity");
+console.log("PASS all 120 Apps Script global load orders and 16 language parity");
+

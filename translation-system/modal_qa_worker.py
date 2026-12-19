@@ -104,10 +104,14 @@ def run_model(req):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--mode",choices=["smoke","job"],required=True)
+    parser.add_argument("--mode",choices=["smoke","job","activate","status"],required=True)
     parser.add_argument("--job-id",default="")
     args=parser.parse_args()
     try:
+        if args.mode in {"activate","status"}:
+            answer=bridge("modal_qa_enable" if args.mode=="activate" else "modal_qa_status","")
+            print("MODAL_QA_CONTROL enabled="+str(bool(answer.get("enabled")))+" policy="+str(answer.get("policy",answer.get("mode",""))),flush=True)
+            return
         req=validate_request(smoke_request() if args.mode=="smoke" else bridge("modal_qa_claim",args.job_id)["request"])
         if args.mode=="job" and req["job_id"]!=args.job_id:raise RuntimeError("job_identity_mismatch")
         rows=run_model(req)
