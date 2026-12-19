@@ -171,6 +171,28 @@ def main():
         if args.mode in {"activate","status"}:
             answer=bridge("modal_qa_enable" if args.mode=="activate" else "modal_qa_status","")
             print("MODAL_QA_CONTROL enabled="+str(bool(answer.get("enabled")))+" policy="+str(answer.get("policy",answer.get("mode",""))),flush=True)
+            if args.mode=="status":
+                # Existing signed read-only status route. Only fixed operational
+                # fields, never file links, credentials, errors, or lesson text.
+                job=answer.get("active") or {}
+                task=str(job.get("task",""))
+                lang=str(job.get("lang",""))
+                snapshot={"active":bool(job),"pause_until_ms":int(answer.get("pause_until_ms") or 0)}
+                if re.fullmatch(r"P\d+-L\d+",task) and lang in LANGS:
+                    snapshot.update({"task":task,"lang":lang,"expires_ms":int(job.get("expires_ms") or 0)})
+                print("MODAL_QA_QUEUE "+json.dumps(snapshot),flush=True)
+                report=bridge("status","").get("status",{})
+                health=report.get("health",{}).get("qa") or {}
+                checkpoint=report.get("coordinator_checkpoint") or {}
+                summary={"scheduler_enabled":bool(report.get("enabled")),
+                    "coordinator_triggers":int(report.get("coordinator_trigger_count") or 0),
+                    "continuation_pending":bool(report.get("continuation_pending")),
+                    "phase":report.get("coordinator_phase") if report.get("coordinator_phase") in {"translation","qa","audio"} else "",
+                    "checkpoint_phase":checkpoint.get("phase") if checkpoint.get("phase") in {"translation","qa","audio","delivery"} else "",
+                    "checkpoint_state":checkpoint.get("state") if checkpoint.get("state") in {"running","returned","error"} else "",
+                    "qa_phase":health.get("phase") if health.get("phase") in {"started","completed","blocked","error","busy","interrupted"} else "",
+                    "registered_current":sum(1 for t in report.get("registered_lessons",[]) if re.fullmatch(r"P266-L\d+",str(t)))}
+                print("MODAL_QA_SCHEDULER "+json.dumps(summary),flush=True)
             return
         req=validate_request(smoke_request() if args.mode=="smoke" else bridge("modal_qa_claim",args.job_id)["request"])
         if args.mode=="job" and req["job_id"]!=args.job_id:raise RuntimeError("job_identity_mismatch")
