@@ -89,6 +89,7 @@ function doGet(e) {
     ok: true,
     service: "SoulKey Studio Bridge",
     message: "bridge-ready",
+    audio_recovery_policy: "exact-tag-v1",
     status_sheet: STATUS_SHEET_NAME,
     web_job_workflow: WORKFLOW_WEB_JOB,
     bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true

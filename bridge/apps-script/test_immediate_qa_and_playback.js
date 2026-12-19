@@ -12,6 +12,7 @@ function loadNativeHelpers(ctx){
   ctx.SK_NEXT_AUTO_MIN_PERIOD=262;
   ctx.soulkeyNextNow_=()=> "2026-11-24 07:50:00";
   vm.runInContext(section(next,"soulkeyNextNormalizeTask_","soulkeyNextHealthRead_"),ctx);
+  vm.runInContext(section(next,"skP266DraftAudioSprint_","soulkeyNextTranslateGroup_"),ctx);
 }
 
 // Translation writes full DRAFT, releases the script lock, then starts exactly
@@ -138,7 +139,7 @@ playbackCtx.DriveApp.getFileById=()=>({
 vm.createContext(playbackCtx);
 loadNativeHelpers(playbackCtx);
 vm.runInContext(section(audio,"skShareModern_","skAudioReceipt_"),playbackCtx);
-vm.runInContext(audio.slice(audio.indexOf("function skAudioCallbackKey_(")),playbackCtx);
+vm.runInContext(audio.slice(audio.indexOf("function skAudioRecoveryKey_(")),playbackCtx);
 const summary=playbackCtx.soulkeyNextAudioTick();
 assert.equal(summary.ok,true);
 assert.equal(copied.includes(ids[12]),true,"missing classroom copy must not be starved");

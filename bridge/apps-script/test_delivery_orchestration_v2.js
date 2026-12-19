@@ -42,7 +42,7 @@ ctx.soulkeyNextAudioTick=(task,lang,rev,tag)=>{
   assert.equal(task,"P999-L01");assert.equal(lang,"es");assert.equal(tag,"P999-L01-es-1234567890123456");invoked++;
   return mode==="busy"?{ok:false,reason:"busy"}:mode==="stale"?{ok:false,reason:"source_revision_changed"}:{ok:true,status:"done",imported:1,classroom_playback:"copied",share_ready:true};
 };
-vm.runInContext(audio.slice(audio.indexOf("function skAudioCallbackKey_"),audio.indexOf("function soulkeyNextAudioTick(")),ctx);
+vm.runInContext(audio.slice(audio.indexOf("function skAudioRecoveryKey_"),audio.indexOf("function soulkeyNextAudioTick(")),ctx);
 const tag="P999-L01-es-1234567890123456",nonce=ctx.skAudioNewCallback_("P999-L01","es",tag);
 assert.equal(nonce.length,64);
 assert.equal(ctx.skAudioCompletion_("P999-L02","es",tag,nonce).reason,"invalid_or_expired_callback");

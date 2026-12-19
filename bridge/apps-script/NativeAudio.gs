@@ -653,10 +653,10 @@ function skAudioImport_(lesson,lang,requested,release){
 // GH Actions may finish with "failure" long before the former two-hour
 // missing-release timeout. Detect only the LATEST run for the exact source
 // revision; never relaunch a queued/in-progress run or a stale old failure.
-function skAudioLatestRunFailed_(lesson,lang,requested,receipt,runs){
+function skAudioLatestRun_(lesson,lang,requested,receipt,runs){
   const dispatched=Date.parse(
     String(receipt&&receipt.dispatched_at||"").replace(" ","T")+"+08:00");
-  if(!Number.isFinite(dispatched))return false;
+  if(!Number.isFinite(dispatched))return null;
   const label="SoulKey TTS "+lesson.task+"-"+lang+"-"+
     requested.sha.slice(0,8);
   const candidates=(runs||[]).filter(function(run){
@@ -666,7 +666,10 @@ function skAudioLatestRunFailed_(lesson,lang,requested,receipt,runs){
   }).sort(function(a,b){
     return Date.parse(b.created_at)-Date.parse(a.created_at);
   });
-  const latest=candidates[0];
+  return candidates[0]||null;
+}
+function skAudioLatestRunFailed_(lesson,lang,requested,receipt,runs){
+  const latest=skAudioLatestRun_(lesson,lang,requested,receipt,runs);
   return !!latest && latest.status==="completed" &&
     ["failure","cancelled","timed_out","startup_failure"]
       .indexOf(String(latest.conclusion||""))>=0;
@@ -677,6 +680,85 @@ function skAudioHasActiveRun_(lesson,lang,requested,runs){
   return (runs||[]).some(function(r){
     return r.display_title===label && r.status!=="completed";
   });
+}
+
+// Durable, exact-release recovery. Queued at dispatch, not at callback,
+// so a missing callback cannot make a completed artifact invisible forever.
+function skAudioRecoveryKey_(task,lang){return "SOULKEY_AUDIO_RECOVERY_"+task+"_"+lang;}
+function skAudioRecoveryRead_(raw){
+  try{const x=JSON.parse(raw||"null");return x&&typeof x==="object"?x:null;}catch(_){return null;}
+}
+function skAudioRecoveryValid_(x){
+  return !!(x&&/^P\d+-L\d+(?:-R\d+)?$/.test(x.task)&&
+    SK_AUDIO_LANGUAGES.indexOf(x.lang)>=0&&typeof x.tag==="string"&&
+    x.tag.indexOf(x.task+"-"+x.lang+"-")===0&&/^[a-f0-9]{16}$/.test(x.tag.slice(-16))&&
+    x.tag.length===x.task.length+x.lang.length+18&&
+    Number.isFinite(x.first_at)&&Number.isFinite(x.next_at)&&
+    Number.isSafeInteger(x.attempts)&&x.attempts>=0);
+}
+function skAudioRecoveryEnqueue_(task,lang,tag){
+  const p=PropertiesService.getScriptProperties(),key=skAudioRecoveryKey_(task,lang);
+  const previous=skAudioRecoveryRead_(p.getProperty(key));
+  if(previous&&previous.tag===tag)return;
+  const now=Date.now();
+  const row={task:task,lang:lang,tag:tag,first_at:now,next_at:now+4*60000,attempts:0,reason:"awaiting_release"};
+  if(skAudioRecoveryValid_(row))p.setProperty(key,JSON.stringify(row));
+}
+function skAudioRecoveryDone_(task,result){
+  return !!(result&&result.ok&&
+    (result.status==="needs_review"||
+      (result.status==="done"&&result.classroom_playback==="copied"&&
+        (!skShareModern_(task)||result.share_ready||result.draft_delivery))));
+}
+function skAudioRecoveryFinish_(task,lang,tag,result,fromWatchdog){
+  const p=PropertiesService.getScriptProperties(),key=skAudioRecoveryKey_(task,lang);
+  const row=skAudioRecoveryRead_(p.getProperty(key));
+  if(!skAudioRecoveryValid_(row)||row.tag!==tag)return;
+  const now=Date.now();
+  const reason=String(result&&result.reason||"import_or_copy_not_confirmed");
+  if(skAudioRecoveryDone_(task,result)||["source_revision_changed","lane_no_longer_selected"].indexOf(reason)>=0){
+    p.deleteProperty(key);
+    p.setProperty("SOULKEY_AUDIO_RECOVERY_LAST",JSON.stringify({task:task,lang:lang,
+      state:skAudioRecoveryDone_(task,result)?"complete":"superseded",at:now,reason:skAudioRecoveryDone_(task,result)?"verified_delivery":reason}));
+    return;
+  }
+  if(fromWatchdog){
+    row.attempts++;
+    const mins=reason==="busy"?2:Math.min(20,Math.pow(2,Math.min(row.attempts,5)));
+    row.next_at=now+mins*60000;
+  }
+  // Only retain operational codes; errors may contain provider URLs or data.
+  row.reason=/^[a-z0-9_]{1,120}$/.test(reason)?reason:"import_exception";
+  p.setProperty(key,JSON.stringify(row));
+  p.setProperty("SOULKEY_AUDIO_RECOVERY_LAST",JSON.stringify({task:task,lang:lang,state:"deferred",at:now,reason:row.reason}));
+}
+function soulkeyNextAudioRecoveryTick_(){
+  const p=PropertiesService.getScriptProperties();
+  if(p.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return null;
+  const props=p.getProperties(),now=Date.now(),candidates=[];
+  Object.keys(props).filter(function(k){return /^SOULKEY_AUDIO_RECOVERY_P\d+-L\d+(?:-R\d+)?_[a-z]+$/.test(k);}).forEach(function(k){
+    const x=skAudioRecoveryRead_(props[k]);
+    if(!skAudioRecoveryValid_(x)||k!==skAudioRecoveryKey_(x.task,x.lang))return;
+    if(now-x.first_at>12*60*60000){
+      // Bounded state; retain a diagnostic instead of retrying indefinitely.
+      p.deleteProperty(k);
+      p.setProperty("SOULKEY_AUDIO_RECOVERY_LAST",JSON.stringify({task:x.task,lang:x.lang,state:"expired",at:now,reason:x.reason}));
+    }else if(x.next_at<=now)candidates.push(x);
+  });
+  candidates.sort(function(a,b){return a.next_at-b.next_at||a.first_at-b.first_at;});
+  if(!candidates.length)return null;
+  const x=candidates[0];
+  let result;
+  // expectedTag is mandatory. NativeAudioTick's exact-tag path cannot enter
+  // synthesis dispatch. A changed source/plan never imports an older release.
+  try{result=soulkeyNextAudioTick(x.task,x.lang,null,x.tag);}
+  catch(_){result={ok:false,reason:"import_exception"};}
+  skAudioRecoveryFinish_(x.task,x.lang,x.tag,result,true);
+  return Object.assign({},result,{recovery_attempted:true,recovery_task:x.task,recovery_language:x.lang});
+}
+function skAudioRotateAfter_(lanes,previous){
+  const next=lanes.findIndex(function(x){return x.key===previous;})+1;
+  return lanes.slice(next).concat(lanes.slice(0,next));
 }
 
 // Per-dispatch, scoped, short-lived completion capability. It authorizes only
@@ -705,11 +787,13 @@ function skAudioCompletion_(task,lang,tag,nonce){
   let grant;try{grant=JSON.parse(props.getProperty(key)||"null");}catch(_){return denied;}
   if(!grant||grant.task!==task||grant.lang!==lang||grant.tag!==tag||!Number.isFinite(Number(grant.expires))||Number(grant.expires)<=Date.now())return denied;
   if(grant.result)return grant.result;
+  try{skAudioRecoveryEnqueue_(task,lang,tag);}catch(_){Logger.log("[AUDIO-RECOVERY] journal write deferred");}
   // A second callback or watchdog may be running: the existing script lock
   // makes import idempotent, and an obsolete source is always rejected.
-  let r;try{r=soulkeyNextAudioTick(task,lang,null,tag);}catch(_){return {ok:false,reason:"import_deferred"};}
+  let r;try{r=soulkeyNextAudioTick(task,lang,null,tag);}catch(_){r={ok:false,reason:"import_exception"};}
   const result={ok:!!r.ok,status:String(r.status||""),imported:Number(r.imported||0),classroom_playback:String(r.classroom_playback||""),share_ready:!!r.share_ready,draft_delivery:!!r.draft_delivery,reason:String(r.reason||"").slice(0,150)};
-  const done=result.ok&&(result.status==="needs_review"||(result.status==="done"&&result.classroom_playback==="copied"&&(!skShareModern_(task)||result.share_ready||result.draft_delivery)));
+  const done=skAudioRecoveryDone_(task,result);
+  try{skAudioRecoveryFinish_(task,lang,tag,result,false);}catch(_){Logger.log("[AUDIO-RECOVERY] result journal deferred");}
   if(done){grant.result=result;grant.expires=Math.min(Number(grant.expires),Date.now()+60*60*1000);props.setProperty(key,JSON.stringify(grant));}
   else if(result.reason==="source_revision_changed")props.deleteProperty(key);
   if(result.reason!=="source_revision_changed")soulkeyNextWake_("audio_completion");
@@ -765,15 +849,10 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
           lanes.push({lesson:lesson,lang:lang,key:lesson.task+"/"+lang});
       });
     });
+    if(expectedTag&&!lanes.length)return {ok:false,reason:"lane_no_longer_selected"};
     if(!focusTask&&!focusLanguage&&lanes.length){
       const previous=String(props.getProperty(cursorKey)||"");
-      if(sources.length&&Number(sources[0].period)===266){
-        const order={"P266-L01":0,"P266-L04":1,"P266-L03":2};
-        lanes.sort(function(a,b){return (order[a.lesson.task]??99)-(order[b.lesson.task]??99);});
-      }else{
-        const next=lanes.findIndex(function(x){return x.key===previous;})+1;
-        lanes=lanes.slice(next).concat(lanes.slice(0,next));
-      }
+      lanes=skAudioRotateAfter_(lanes,previous);
     }
     for(let i=0;i<lanes.length;i++){
         if(i>0 && Date.now()-started>90000)
@@ -792,7 +871,8 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
           // A transient Drive outage does not establish a source revision change.
           continue;
         }
-        if(expectedTag&&(!requested||requested.tag!==expectedTag))return {ok:false,reason:"source_revision_changed"};
+        if(expectedTag&&!requested)return {ok:false,reason:"current_source_not_ready"};
+        if(expectedTag&&requested.tag!==expectedTag)return {ok:false,reason:"source_revision_changed"};
         if(!requested){
           skShareInvalidate_(lesson.task,lang);
           if(focusTask&&focusLanguage)return {ok:false,task:lesson.task,lang:lang,reason:"current_source_not_ready"};
@@ -961,6 +1041,15 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
               return {ok:false,reason:"private_run_status_unavailable",task:lesson.task,lang:lang};
             }
           }
+          const latest=skAudioLatestRun_(lesson,lang,requested,receipt,privateRuns);
+          if(latest&&latest.status==="completed"&&latest.conclusion==="success"){
+            // Do not turn a missing release or failed import into paid duplicate TTS.
+            try{skAudioRecoveryEnqueue_(lesson.task,lang,requested.tag);}catch(_){}
+            pendingAudio++;
+            if(focusTask&&focusLanguage)return {ok:true,queued:0,imported:0,
+              task:lesson.task,lang:lang,reason:"worker_complete_waiting_for_import"};
+            continue;
+          }
           if(skAudioHasActiveRun_(lesson,lang,requested,privateRuns)){
             pendingAudio++;
             if(focusTask&&focusLanguage)return {ok:true,queued:0,imported:0,
@@ -988,6 +1077,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
             dispatched_at:soulkeyNextNow_(),
             attempts:attempts+1
           });
+          try{skAudioRecoveryEnqueue_(lesson.task,lang,requested.tag);}catch(_){Logger.log("[AUDIO-RECOVERY] dispatch journal deferred");}
           dispatched++;
           if(dispatched>=(skP266DraftAudioSprint_(lesson.task)?8:2))return {ok:true,queued:dispatched,
             imported:0,repaired:repaired,pending_audio:pendingAudio,task:lesson.task,lang:lang};

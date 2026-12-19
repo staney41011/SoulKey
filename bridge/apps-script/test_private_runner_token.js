@@ -33,7 +33,7 @@ props.getProperty=()=>null;
 assert.throws(()=>ctx.skAudioGithub_("/actions/workflows/x","get"),/private_github_token_missing/);
 assert(audio.includes("SOULKEY_PRIVATE_GITHUB_TOKEN"));
 assert(!audio.includes('Authorization:"Bearer "+String('));
-const gateStart=audio.indexOf("function skAudioLatestRunFailed_(");
+const gateStart=audio.indexOf("function skAudioLatestRun_(");
 const gateEnd=audio.indexOf("\nfunction soulkeyNextAudioTick(",gateStart);
 assert(gateStart>0 && gateEnd>gateStart);
 vm.runInContext(audio.slice(gateStart,gateEnd),ctx);

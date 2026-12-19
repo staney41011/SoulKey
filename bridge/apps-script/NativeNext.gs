@@ -843,8 +843,10 @@ function soulkeyNextCoordinator(){
       // Skip truly idle phases only when there is ample remaining runtime.
       // Each actual processing stage retains its own execution and quota limits.
       for(let scan=0;scan<3;scan++){
-        result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
-        if(!soulkeyNextExplicitIdle_(result)||Number(result.pending_audio||0)>0||Date.now()-started>20000||scan===2)break;
+        const audioRecovery=phase===2&&typeof soulkeyNextAudioRecoveryTick_==="function"?
+          soulkeyNextAudioRecoveryTick_():null;
+        result=audioRecovery||(phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick());
+        if(audioRecovery||!soulkeyNextExplicitIdle_(result)||Number(result.pending_audio||0)>0||Date.now()-started>20000||scan===2)break;
         phase=(phase+1)%stages.length;
         checkpoint.phase=stages[phase];
         props.setProperty(phaseKey,stages[(phase+1)%stages.length]);
@@ -914,6 +916,7 @@ function soulkeyNextStatus(sources){
       return x.getHandlerFunction()==="soulkeyNextCoordinator";
     }).length,
     coordinator_phase:p.getProperty("SOULKEY_NEXT_COORDINATOR_PHASE")||"translation",
+    audio_recovery_last:(function(){try{return JSON.parse(p.getProperty("SOULKEY_AUDIO_RECOVERY_LAST")||"null");}catch(_){return null;}})(),
     continuation_pending:ScriptApp.getProjectTriggers().some(function(x){return x.getHandlerFunction()==="soulkeyNextContinuation";}),
     continuation_reason:p.getProperty("SOULKEY_NEXT_WAKE_REASON")||"",
     continuation_budget:(function(){try{return JSON.parse(p.getProperty("SOULKEY_NEXT_WAKE_BUDGET")||"null");}catch(_){return null;}})(),
