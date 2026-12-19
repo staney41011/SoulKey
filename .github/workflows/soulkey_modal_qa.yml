@@ -1,0 +1,35 @@
+name: SoulKey Modal single-model translation QA
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [smoke, job]
+        required: true
+        default: smoke
+      job_id:
+        type: string
+        required: false
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-modal-qa
+  cancel-in-progress: false
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install existing authenticated Modal SDK
+        run: python -m pip install --disable-pip-version-check -q modal
+      - name: Execute bounded QA without logging course content
+        env:
+          MODE: ${{ inputs.mode }}
+          JOB_ID: ${{ inputs.job_id }}
+          SOULKEY_AUDIO_RECONCILE_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+          MODAL_API: ${{ secrets.MODAL_API }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: python -u translation-system/modal_qa_worker.py --mode "$MODE" --job-id "$JOB_ID"
