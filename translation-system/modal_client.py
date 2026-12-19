@@ -27,12 +27,18 @@ def validate_input(task_id,wav):
         raise ValueError("source_duration_out_of_bounds")
     return duration,hashlib.sha256(wav.read_bytes()).hexdigest()
 
-def check_budget(modal):
-    s=modal.Workspace.from_context().billing.summary()
+def check_budget(modal, *, enforce=True):
+    # Keep telemetry even for explicitly authorized current-period QA.
+    # Do not modify the owner's actual Modal workspace spending limit.
+    try:
+        s=modal.Workspace.from_context().billing.summary()
+    except Exception:
+        if enforce:
+            raise
+        print("MODAL_BUDGET telemetry_unavailable",flush=True)
+        return
     print("MODAL_BUDGET",s.metered_cost,s.billed_cost,flush=True)
-    # Existing pilot safety ceiling, conservatively far below $30 included.
-    # Does not change the owner's workspace spend limit.
-    if s.billed_cost>Decimal("0") or s.metered_cost>Decimal("10"):
+    if enforce and (s.billed_cost>Decimal("0") or s.metered_cost>Decimal("10")):
         raise RuntimeError("modal_budget_guard_stop")
 
 def measure_verified_speech(task_id,wav,receipt):

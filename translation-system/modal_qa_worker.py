@@ -122,10 +122,13 @@ def bridge(action,job_id,result=None,error=None):
     if error:p["error"]=error
     # Responses may contain private lesson text; never log their body.
     last_issue="bridge_unavailable"
-    for delay in (0,2,5):
+    # Retain completed inference in the same worker while the Apps Script
+    # lock is busy. The standard claim/status retries remain short.
+    delays=(0,8,16,30,45,60,90) if action=="modal_qa_submit" else (0,2,5)
+    for delay in delays:
         if delay:time.sleep(delay)
         try:
-            with urllib.request.urlopen(urllib.request.Request(url,data=urllib.parse.urlencode(p).encode(),method="POST"),timeout=90) as r:
+            with urllib.request.urlopen(urllib.request.Request(url,data=urllib.parse.urlencode(p).encode(),method="POST"),timeout=45 if action=="modal_qa_submit" else 90) as r:
                 v=json.loads(r.read())
             if v.get("ok"):return v
             if v.get("reason")=="busy":
@@ -144,12 +147,17 @@ def smoke_request():
             {"id":2,"source":"Do not add water.","target":"Añade agua.","chinese_reference":"不要加水。","glossary":[]},
             {"id":3,"source":"The lesson starts at 9.","target":"La lección comienza a las 9.","chinese_reference":"課程在10點開始。","glossary":[]}]}
 
+def budget_enforced(req,smoke=False):
+    # Owner authorized temporary unlimited QA only for this week's P266.
+    # Smoke runs and all other periods keep the existing pilot guard.
+    return smoke or not re.fullmatch(r"P266-L\d+",str(req.get("task_id","")))
+
 def run_model(req,smoke=False):
     import modal
     from modal_auth import configure
     from modal_client import check_budget
     configure()
-    check_budget(modal)
+    check_budget(modal,enforce=budget_enforced(req,smoke))
     from modal_qa_compute import app, prepare_app, prepare, evaluate
     # Detailed runtime output only for the synthetic test, never real lesson text.
     with (modal.enable_output() if smoke else nullcontext()):
@@ -158,7 +166,7 @@ def run_model(req,smoke=False):
             print("MODAL_QA_CACHE_START",flush=True)
             prepare.remote()
         print("MODAL_QA_CACHE_READY",flush=True)
-        check_budget(modal)
+        check_budget(modal,enforce=budget_enforced(req,smoke))
         print("MODAL_QA_GPU_APP_START",flush=True)
         with app.run():
             print("MODAL_QA_INFERENCE_START",flush=True)
