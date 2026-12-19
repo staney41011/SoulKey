@@ -1,5 +1,15 @@
 # SoulKey repository operating rules
 
+## 每期課程交付標準（以第 266 期驗證的流程為範本）
+
+這是新一期的預設作業流程；以 Studio／中央任務佇列的實際課表與語言設定為準，不複製第 266 期的堂次、優先順序、衝刺開關或事故腳本。
+
+1. **開期與來源查驗。** 核對期數、實際堂次、講師、正式來源與交付時間；不補造未登記的堂次。用實際執行身分驗證來源可讀，並確認協調器已啟用、目前正式處理期數已切到本期。若仍鎖在舊期，不把新期標為處理中；只有在課表／正式上線範圍明確時才切換，不因另一期先登記就提前切換。未另設語言需求時，配音預設英文、西班牙文、印尼文、高棉文、越南文、泰文；預計份數依本期實際堂次及各堂設定加總。
+2. **先確立文字來源，再產生配音。** 授權音源 → 中文辨識與校稿／定稿 → 白話中文 → 英文定稿 → 其餘語言初譯 → 自動驗收和必要修復 → 配音。每步保留可續跑的版本與進度；不要從舊稿或別堂取代缺件。只補失敗的段落或階段，不重跑已完成成果。自動驗收保留採用規則，不新增例行人工驗收；比較後採用的版本依實際驗收結果標示。
+3. **趕交付也不混淆草稿與正式。** 有明確期限且已獲准時，完整初譯可先配音交付，明標「初譯配音・未驗收」，保留後續自動驗收；不得把第 266 期的一次性跳關、取消預算限制或放寬分享權限照搬到其他期。正式輸出仍以該版驗收結果為準。臨時優先某堂只改處理順序，不把其他堂移出佇列。
+4. **有成品就只補匯入。** 配音完成、Drive 收到成品、網站可分享是三個不同狀態。漏通知或暫時匯入失敗由協調器按課程、語言與精確成品版本重試匯入；不得因漏通知重派配音、以舊版代替，或覆寫原始檔。超出重試範圍要留可追查的階段與錯誤；以當期缺件為範圍處理，保留已驗證的可用成果。
+5. **以學員端驗收，不以工作成功代替。** 逐堂逐語言確認 Drive 檔案存在且非空、版本相符、分享權限符合原先授權，網站「分享訊息」要含相符可開啟的連結，並驗證可複製或有選取文字備援。開課前以課表所列時間檢核，交代「已驗收」、「初譯可用」、「缺件／卡關」與實際份數。只有網站端可用才算交付；稽核日誌、公共 GitHub 不放原片、逐字稿、私人連結或憑證。
+
 ## Google Apps Script deployment is part of every Bridge change
 
 The owner explicitly requires: **Never stop at a GitHub commit when changing Apps Script. Deploy the production Apps Script yourself and verify it, without asking the owner to remind you.**
@@ -15,7 +25,7 @@ The owner explicitly requires: **Never stop at a GitHub commit when changing App
 1. Check the latest GitHub branch and the current remote Apps Script source. Back up the remote source with authenticated `clasp pull` into a distinct temporary directory; do not overwrite unsaved remote changes.
 2. Run JavaScript syntax and relevant native/studio tests before changing production. If validation fails, fix first.
 3. Use an authorized `clasp` session to push the exact updated source files (all six `Code.gs` / `Native*.gs` files and the manifest) into the existing Apps Script project. Never place OAuth credentials in the repo or frontend.
-4. **Update the existing formal Web App deployment**, e.g. `clasp deploy --deploymentId AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3 --description "SoulKey GitHub <sha>"`.
+4. **Update the existing formal Web App deployment**, using the installed CLI help. With the verified clasp 3.4.1, use `clasp update-deployment <existing-id> --versionNumber <new-version> --description "SoulKey GitHub <sha>"` after creating the intended version.
 5. Read back `clasp deployments` and verify the formal deployment version incremented. Perform a real request to `action=bridge_preflight` and require HTTP 200 and `"bridge-ready"`. Check relevant runtime behavior where possible.
 6. Report both the GitHub commit and the newly deployed Apps Script version. **A successful GitHub Actions run is not proof of an Apps Script deployment.** If authentication, network, or authorization prevents deployment, state that the source was updated but production was *not* updated; never claim success or ask the owner to perform routine manual copy/paste.
 
