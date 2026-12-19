@@ -1,0 +1,27 @@
+name: SoulKey P266 share check
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify share response without logging links or lesson text
+        env:
+          SOULKEY_AUDIO_RECONCILE_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+        run: |
+          PYTHONPATH=translation-system python - <<'PY'
+          from modal_qa_worker import bridge
+          from concurrent.futures import ThreadPoolExecutor
+          def check(task):
+              r=bridge("share_status","",task_id=task)
+              languages=["%s:%s"%(f["language"].split(".")[0],"formal" if f["current_revision"] else "draft")
+                         for f in r.get("diagnostics",[]) if f["verified_mp3"] and f["language"] in
+                         ["en.mp3","es.mp3","th.mp3","id.mp3","km.mp3","vi.mp3"]]
+              print("P266_SHARE "+task+" "+",".join(languages),flush=True)
+              return bool(languages) and any(i=="en:formal" for i in languages)
+          with ThreadPoolExecutor(max_workers=3) as pool:
+              assert all(list(pool.map(check, ["P266-L01","P266-L03","P266-L04"])))
+          PY
