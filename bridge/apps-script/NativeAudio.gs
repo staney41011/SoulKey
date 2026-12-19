@@ -359,8 +359,40 @@ function skShareRead_(id){
     skP266ShareFiles_(id,selected,snapshot):
     selected.map(function(lang){return skShareReadEntry_(id,lang,snapshot);})
       .filter(Boolean).map(function(r){return r.file;});
-  return {ok:true,task_id:id,groups:[{key:"audio",label:"音檔",files:files}],
+  const result={ok:true,task_id:id,groups:[{key:"audio",label:"音檔",files:files}],
     total_files:files.length,server_time:new Date().toISOString(),central_index:true};
+  if(/^P266-L(?:01|03|04)$/.test(id)&&files.length){
+    const p=PropertiesService.getScriptProperties();
+    const key="SOULKEY_P266_SHARE_SNAPSHOT_"+id;
+    const stamp=String(snapshot["SOULKEY_SHARE_EPOCH_"+id]||"")+"|"+String(snapshot.SOULKEY_SHARE_TERMS_EPOCH||"");
+    const existing=skP266FastShare_(id);
+    const merged={};
+    existing.groups[0].files.forEach(function(f){merged[f.canonical_name]=f;});
+    files.forEach(function(f){merged[f.canonical_name]=f;});
+    p.setProperty(key,JSON.stringify({stamp:stamp,files:Object.values(merged),time:result.server_time}));
+    return skP266FastShare_(id);
+  }
+  return result;
+}
+// Authenticated Studio read: no Drive, Sheets, copies, or translation work.
+function skP266FastShare_(id){
+  const p=PropertiesService.getScriptProperties();
+  let files=[],time="";
+  try{
+    const cached=JSON.parse(p.getProperty("SOULKEY_P266_SHARE_SNAPSHOT_"+id)||"null");
+    const stamp=String(p.getProperty("SOULKEY_SHARE_EPOCH_"+id)||"")+"|"+
+      String(p.getProperty("SOULKEY_SHARE_TERMS_EPOCH")||"");
+    if(cached&&cached.stamp===stamp&&Array.isArray(cached.files)){
+      time=String(cached.time||"");
+      files=cached.files.filter(function(f){
+        return f&&f.viewer_verified===true&&/^(en|es|th|id|km|vi)\.mp3$/.test(f.canonical_name)&&
+          Number(f.size)>0&&f.url==="https://drive.google.com/file/d/"+f.id+"/view"&&
+          (f.audio_kind==="draft_unverified"||f.audio_kind==="formal_aligned");
+      });
+    }
+  }catch(_){}
+  return {ok:true,task_id:id,groups:[{key:"audio",label:"音檔",files:files}],
+    total_files:files.length,server_time:time,central_index:true,share_snapshot_ready:!!time};
 }
 // The owner authorized sharing finished draft audio for these three lessons.
 // Use distinct view-only copies. The older classroom directories may grant

@@ -131,14 +131,14 @@ for(const patch of [{native_verified:false},{audio_kind:"standalone_preview"},{n
   assert.equal(build(modern,{...central,...payload([{...proof("en"),...patch}])}).readyCount,0);
 }
 const app=fs.readFileSync(path.join(__dirname,"..","app-20260923-48.js"),"utf8");
-assert.ok(app.includes("function requestTtsShareLinks(taskId,force=false)"));
+assert.ok(app.includes("function requestTtsShareLinks(taskId,force=false,warm=false)"));
 assert.ok(app.includes('action:"tts_share_links"'));
 assert.ok(app.includes('action==="tts_share_links"?45000'));
 assert.ok(!/if\(!courseFilesCollapsed\(\)\) requestCourseFiles\(task\.id\);/.test(app),
   "Opening lessons must not start large Drive folder scan");
 const backend=fs.readFileSync(path.join(__dirname,"..","..","bridge","apps-script","Code.gs"),"utf8");
 assert.ok(backend.includes('if (action === "tts_share_links")'));
-assert.ok(backend.includes('function ttsShareLinks_(taskId)'));
+assert.ok(backend.includes('function ttsShareLinks_(taskId,refresh)'));
 const jsonpList=backend.split("const jsonpActions = [",2)[1].split("];",1)[0];
 assert.ok(jsonpList.includes('"tts_share_links"'),
   "Audio link read must remain JSONP-whitelisted");

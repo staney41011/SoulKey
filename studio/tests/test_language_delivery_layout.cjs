@@ -66,7 +66,7 @@ for(const id of ["language-delivery-refresh","language-plan-expand","language-pl
 assert.ok(html.indexOf("language-delivery.js")<html.indexOf("app-20260923-48.js"));
 assert.ok(main.includes("refreshLanguageDeliveryStatus(selected)"));
 assert.ok(main.includes("requestCourseFiles(task.id,true)"));
-assert.ok(main.includes("requestTtsShareLinks(task.id,true)"));
+assert.match(main,/requestTtsShareLinks\(task\.id,true(?:,|\))/);
 assert.ok(!/openTaskDetail\(taskId\)\{[\s\S]*?requestCourseFiles\(task\.id\)/.test(
   main.slice(main.indexOf("function openTaskDetail("),main.indexOf("let zhVideoFloatFrame"))
 ),"Do not scan all Drive folders immediately on task open");

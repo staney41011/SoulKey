@@ -79,7 +79,8 @@ function doGet(e) {
       request_id: String((e && e.parameter && e.parameter.request_id) || "").trim(),
       lang: String((e && e.parameter && e.parameter.lang) || "").trim(),
       source_revision: String((e && e.parameter && e.parameter.source_revision) || "").trim(),
-      include_edits: String((e && e.parameter && e.parameter.include_edits) || "").trim()
+      include_edits: String((e && e.parameter && e.parameter.include_edits) || "").trim(),
+      refresh_share: String((e && e.parameter && e.parameter.refresh_share) || "").trim()
     };
     return jsonp_(callback, bridgeRequest(request));
   }
@@ -184,7 +185,7 @@ function doPost(e) {
             return json_({ok:false,stage:"native_sheets",
               mode:"share_status",reason:"current_period_only"});
           const started=Date.now();
-          const share=ttsShareLinks_(lesson);
+          const share=ttsShareLinks_(lesson,true);
           const available=(share.groups||[]).reduce(function(out,g){
             return out.concat(g.files||[]);
           },[]).map(function(f){
@@ -1258,9 +1259,10 @@ function bridgeRequest(request) {
 
     if (action === "tts_share_links") {
       const taskId = String(request.task_id || "").trim();
-      const payload = ttsShareLinks_(taskId);
+      const payload = ttsShareLinks_(taskId,String(request.refresh_share||"")==="1");
       payload.source = "soulkey-bridge";
       payload.type = "tts_share_links";
+      payload.request_id = String(request.request_id||"");
       return payload;
     }
 
@@ -5479,11 +5481,12 @@ function recoverFormalAudioCanonicalName_(name) {
 
 
 // Dedicated lightweight lookup: do not scan transcript/ZIP/TTS segment caches.
-function ttsShareLinks_(taskId) {
+function ttsShareLinks_(taskId,refresh) {
   const id = String(taskId || "").trim();
   if (!/^P\d+-L\d+$/i.test(id)) {
     return {ok:false,task_id:id,error:"invalid_task_id"};
   }
+  if(/^P266-L(?:01|03|04)$/.test(id)&&!refresh)return skP266FastShare_(id);
   if(skShareModern_(id))return skShareRead_(id);
   const folders = lessonFolders_(id);
   const audioFolder = cachedChildFolder_(folders.lesson, "04_音檔");

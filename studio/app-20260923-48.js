@@ -2390,6 +2390,27 @@ function setTtsShareCollapsed(collapsed){
     toggle.setAttribute("aria-expanded",collapsed?"false":"true");
   }
 }
+function p266CopyGrace(id){
+  return /^P266-L(?:01|03|04)$/.test(String(id||""));
+}
+function shareSessionKey(id){
+  return "soulkey-share-snapshot-v1:"+bridgeEndpointValue()+":"+id;
+}
+function restoreShareSession(id){
+  if(!bridgeAuthenticated||!p266CopyGrace(id)||ttsShareLinksCache[id])return;
+  try{
+    const entry=JSON.parse(sessionStorage.getItem(shareSessionKey(id))||"null");
+    if(entry&&Date.now()-entry.time<20*60*1000&&entry.data?.task_id===id&&
+      entry.data?.ok&&entry.data?.central_index&&Number(entry.data.total_files)>0){
+      ttsShareLinksCache[id]=entry.data;
+    }
+  }catch(_){}
+}
+function selectShareMessage(textarea){
+  textarea.focus({preventScroll:true});
+  textarea.select();
+  textarea.setSelectionRange(0,textarea.value.length);
+}
 function renderTtsShare(task){
   const panel=document.getElementById("tts-share-panel");
   const textarea=document.getElementById("tts-share-text");
@@ -2400,8 +2421,13 @@ function renderTtsShare(task){
   if(!panel || !textarea || !button || !task || !window.SoulKeyTTSShare) return;
 
   const modern=Number(task.period)>=263;
-  const waiting=modern && (ttsShareLoadingTask===task.id || !!ttsShareLinkErrors[task.id] ||
-    !bridgeAuthenticated || !ttsShareLinksCache[task.id]);
+  const graceful=p266CopyGrace(task.id);
+  if(graceful)restoreShareSession(task.id);
+  const last=ttsShareLinksCache[task.id];
+  const hasSnapshot=graceful&&last?.ok&&last?.task_id===task.id&&Number(last.total_files)>0;
+  const loading=ttsShareLoadingTask===task.id;
+  const failing=!!ttsShareLinkErrors[task.id];
+  const waiting=modern && (!bridgeAuthenticated || !last || (!hasSnapshot&&(loading||failing)));
   const result=window.SoulKeyTTSShare.build(
     task,modern ? (waiting ? null : ttsShareLinksCache[task.id]) :
       (ttsShareLinksCache[task.id] || courseFilesCache[task.id])
@@ -2437,7 +2463,7 @@ function renderTtsShare(task){
     const retry=document.getElementById("tts-share-refresh");
     if(retry){
       retry.hidden=!ttsShareLinkErrors[task.id];
-      retry.onclick=()=>requestTtsShareLinks(task.id,true);
+      retry.onclick=()=>requestTtsShareLinks(task.id,true,graceful);
     }
     return;
   }
@@ -2478,30 +2504,40 @@ function renderTtsShare(task){
   }
   const checkCopy=()=>{
     button.disabled=!result.hasLinks || (modern && (!bridgeAuthenticated ||
-      !!ttsShareLinkErrors[task.id] || ttsShareLoadingTask===task.id || stale()));
-    if(state)state.textContent=stale()?"編輯內容的連結與中央清單不同，請核對或還原連結後再複製。":"";
+      (!hasSnapshot&&(failing||loading)) || (!graceful&&stale())));
+    if(state)state.textContent=stale()?(graceful?
+      "連結已有更新，按複製會先還原最新已確認的連結。":
+      "編輯內容的連結與中央清單不同，請核對或還原連結後再複製。"):"";
   };
   textarea.oninput=checkCopy;
   checkCopy();
   button.onclick=()=>{
+    if(button.disabled || (modern&&!bridgeAuthenticated))return;
+    if(graceful&&stale())textarea.value=result.message;
     const text=textarea.value;
-    if(!result.hasLinks || !text.trim() || (Number(task.period)>=263 &&
-       (!bridgeAuthenticated || ttsShareLinkErrors[task.id] || ttsShareLoadingTask===task.id || stale()))) return;
+    if(!text.trim())return;
     const mark=message=>{if(state) state.textContent=message;};
+    const copied=()=>mark("整則音檔訊息已複製，可貼到 LINE／WhatsApp。");
+    const fallback=()=>{
+      selectShareMessage(textarea);
+      try{if(document.execCommand("copy")){copied();return;}}catch(_){}
+      mark("已選取整則訊息，請在手機選單點「複製」。");
+    };
     if(navigator.clipboard && window.isSecureContext){
-      navigator.clipboard.writeText(text).then(()=>mark("整則音檔訊息已複製，可貼到 LINE／WhatsApp。"))
-        .catch(()=>{window.prompt("請複製整則課程音檔訊息：",text);mark("請在彈出的視窗複製訊息。");});
-    }else{
-      window.prompt("請複製整則課程音檔訊息：",text);
-      mark("請在彈出的視窗複製訊息。");
-    }
+      navigator.clipboard.writeText(text).then(copied).catch(fallback);
+    }else fallback();
   };
   const refresh=document.getElementById("tts-share-refresh");
-  if(refresh) refresh.hidden=Number(task.period)>=263;
+  if(refresh) refresh.hidden=modern&&!graceful;
   if(refresh) refresh.onclick=()=>{
-    if(state) state.textContent="正在讀取中央已驗證音檔清單…";
-    requestTtsShareLinks(task.id,true);
+    if(state)state.textContent="正在更新；已確認的連結仍可複製。";
+    requestTtsShareLinks(task.id,true,graceful);
   };
+  if(note&&hasSnapshot&&(failing||loading)){
+    note.textContent=failing?
+      "這次更新未完成。下方是上次確認的分享訊息，可以先複製。":
+      "正在更新音檔，已確認的分享訊息仍可複製。";
+  }
   if(changedLesson && state) state.textContent="";
 }
 
@@ -2515,7 +2551,7 @@ function ttsShareLinksFailed(taskId,reason) {
     renderTtsShare(task);
   }
 }
-function requestTtsShareLinks(taskId,force=false){
+function requestTtsShareLinks(taskId,force=false,warm=false){
   const id=String(taskId||"").trim();
   if(!id) return false;
   if(!force && !ttsShareLinkErrors[id] && ttsShareLinksCache[id] &&
@@ -2525,7 +2561,9 @@ function requestTtsShareLinks(taskId,force=false){
   delete ttsShareLinkErrors[id];
   const task=tasks.find(x=>String(x.id)===id);
   if(task && currentView==="task-detail" && String(selectedTaskId)===id) renderTtsShare(task);
-  const sent=jsonpBridgeRequest({action:"tts_share_links",task_id:id});
+  const request={action:"tts_share_links",task_id:id};
+  if(warm&&p266CopyGrace(id))request.refresh_share="1";
+  const sent=jsonpBridgeRequest(request);
   if(!sent) ttsShareLinksFailed(id,"控制中心未連線");
   return sent;
 }
@@ -5129,7 +5167,17 @@ function jsonpBridgeRequest(fields){
       if(info)info.textContent="詞庫讀取失敗，請重新連線核對。";
     }
     if(action==="course_files") courseFilesLoadFailed(String(fields.task_id||""),reason);
-    if(action==="tts_share_links") ttsShareLinksFailed(String(fields.task_id||""),reason);
+    if(action==="tts_share_links"){
+      const id=String(fields.task_id||"");
+      const retry=p266CopyGrace(id)&&bridgeAuthenticated&&
+        bridgeClientRequest({...fields,refresh_share:"",request_id:callbackName});
+      if(retry){
+        window.setTimeout(()=>{
+          if(ttsShareLoadingTask===id && !ttsShareRequestIds[id])
+            ttsShareLinksFailed(id,reason);
+        },12000);
+      }else ttsShareLinksFailed(id,reason);
+    }
   };
   script.onerror=()=>fail("控制中心可能拒絕存取或暫時無法連線");
   watchdog=window.setTimeout(
@@ -5800,9 +5848,20 @@ window.addEventListener("message",event=>{
     const id=String(data.task_id||"");
     if(id && ttsShareLoadingTask===id) ttsShareLoadingTask="";
     if(data.ok && id){
-      ttsShareLinksCache[id]=data;
-      ttsShareLinksFetchedAt[id]=Date.now();
-      delete ttsShareLinkErrors[id];
+      if(p266CopyGrace(id)&&!data.total_files&&(data.share_snapshot_ready===false || ttsShareLinksCache[id]?.total_files)){
+        ttsShareLinkErrors[id]="分享清單尚未完成更新";
+        if(data.share_snapshot_ready===false&&selectedTaskId===id&&currentView==="task-detail"){
+          window.setTimeout(()=>requestTtsShareLinks(id,true,true),500);
+        }
+      }else{
+        ttsShareLinksCache[id]=data;
+        ttsShareLinksFetchedAt[id]=Date.now();
+        delete ttsShareLinkErrors[id];
+        if(p266CopyGrace(id)&&bridgeAuthenticated&&Number(data.total_files)>0){
+          try{sessionStorage.setItem(shareSessionKey(id),
+            JSON.stringify({time:Date.now(),data:data}));}catch(_){}
+        }
+      }
     }else if(id){
       ttsShareLinkErrors[id]=data.message||data.error||"伺服器未傳回音檔資料";
     }
@@ -6150,7 +6209,10 @@ function initStatusPolling(){
     requestTaskStatuses();
     if(currentView==="task-detail"&&selectedTaskId){
       const task=tasks.find(x=>x.id===selectedTaskId);
-      if(task&&Number(task.period)>=263&&ttsShareLoadingTask!==task.id)requestTtsShareLinks(task.id,true);
+      if(task&&Number(task.period)>=263&&ttsShareLoadingTask!==task.id){
+        const age=Date.now()-(Date.parse(ttsShareLinksCache[task.id]?.server_time||"")||0);
+        requestTtsShareLinks(task.id,true,p266CopyGrace(task.id)&&age>90000);
+      }
     }
   },STATUS_POLL_MS);
 

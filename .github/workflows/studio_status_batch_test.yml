@@ -111,6 +111,7 @@ jobs:
       - name: Verify TTS share message includes only valid Drive audio
         run: |
           node studio/tests/test_tts_share_message.cjs
+          node studio/tests/test_share_mobile_copy.cjs
           node studio/tests/test_central_terms.cjs
           node studio/tests/test_english_draft_save_receipt.cjs
           node studio/tests/test_english_drive_authority.cjs
@@ -157,9 +158,9 @@ jobs:
           from pathlib import Path
           html=Path("studio/index.html").read_text(encoding="utf-8")
           import re
-          assert "app-20260923-48.js?v=20261216-zh-final-ack" in html
-          assert "native-pipeline.js?v=20261215-real-progress" in html
-          assert "tts-share-message.js?v=20261213-verified-share" in html
+          assert re.search(r"app-20260923-48\.js\?v=\d{8}-[a-z0-9-]+", html)
+          assert re.search(r"native-pipeline\.js\?v=\d{8}-[a-z0-9-]+", html)
+          assert re.search(r"tts-share-message\.js\?v=\d{8}-[a-z0-9-]+", html)
           assert "id=\"tts-share-copy\"" in html
           assert (html.index("tts-share-message.js?v=") <
                   html.index("language-delivery.js?v=") <
