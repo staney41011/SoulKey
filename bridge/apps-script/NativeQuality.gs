@@ -271,6 +271,7 @@ function skNQCallBatch_(lang,items,options){
 function skNQDecisionApproved_(d,fullReview){
   if(!d)return false;
   if(!fullReview)return ["A","B_verified","B_editorial"].includes(d.grade);
+  if(d.grade==="C_fallback")return typeof skModalQAFallbackValid_==="function"&&skModalQAFallbackValid_(d);
   if(d.grade==="B_auto")return d.review_provider==="modal"&&d.review_model==="google/gemma-4-26B-A4B-it"&&d.approval_policy==="modal_single_model_structural_v1"&&!!String(d.corrected_text||"").trim();
   if(!String(d.review_model||"").trim())return false;
   const producer=String(d.candidate_model||"").trim(),verifier=String(d.verified_model||"").trim();
@@ -288,7 +289,9 @@ function skNQReportApproved_(lesson,report){
   if(!skNQFullReview_(lesson))return true;
   const summary=report.summary||{},audits=report.audits||[],decisions=report.decisions||{};
   const count=lesson.segments.length;
-  if(!count||summary.review_scope!=="all_segments_structural_plus_full_semantic_review"||
+  const fallbackCount=Object.values(decisions).filter(function(d){return d.grade==="C_fallback";}).length;
+  const expectedScope=fallbackCount?"all_segments_structural_plus_semantic_review_with_c_fallback":"all_segments_structural_plus_full_semantic_review";
+  if(!count||summary.review_scope!==expectedScope||Number(summary.c_fallback_count||0)!==fallbackCount||
      Number(summary.model_review_required)!==count||Number(summary.model_not_reviewed_count)!==0||
      Number(summary.all_structural_checked)!==count||audits.length!==count)return false;
   const map={};
@@ -297,7 +300,7 @@ function skNQReportApproved_(lesson,report){
     const a=map[String(s.id)],d=decisions[String(s.id)]||{};
     return a&&a.selected_for_ai&&Array.isArray(a.hard_errors)&&!a.hard_errors.length&&
       skNQDecisionApproved_(d,true)&&
-      (d.grade!=="B_auto"||skModalQACandidateValid_({source:s.text,glossary:a.glossary},d.corrected_text));
+      (!["B_auto","C_fallback"].includes(d.grade)||skModalQACandidateValid_({source:s.text,glossary:a.glossary},d.corrected_text));
   });
 }
 function skNQSummary_(audits,decisions,fullReview){
@@ -310,12 +313,17 @@ function skNQSummary_(audits,decisions,fullReview){
   const editorial=selected.filter(function(a){
     return (decisions[String(a.id)]||{}).grade==="B_editorial";
   });
+  const fallback=fullReview?selected.filter(function(a){
+    const d=decisions[String(a.id)]||{};return d.grade==="C_fallback"&&skNQDecisionApproved_(d,true);
+  }):[];
   const ok=audits.length>0&&!incomplete.length&&!hard.length&&(!fullReview||selected.length===audits.length);
   return {state:ok?"approved_risk_based":"needs_review",
-    review_scope:fullReview?"all_segments_structural_plus_full_semantic_review":
+    review_scope:fullReview?(fallback.length?"all_segments_structural_plus_semantic_review_with_c_fallback":"all_segments_structural_plus_full_semantic_review"):
       "all_segments_structural_plus_risk_based_gemma4_sample"+(editorial.length?"_editorial_exception":""),
     all_structural_checked:audits.length,model_review_required:selected.length,
-    model_reviewed_pass:selected.length-incomplete.length-(fullReview?0:editorial.length),
+    model_reviewed_pass:selected.length-incomplete.length-(fullReview?0:editorial.length)-fallback.length,
+    model_reviewed_complete:selected.length-incomplete.length-(fullReview?0:editorial.length),
+    c_fallback_count:fallback.length,
     editorial_reviewed_pass:editorial.length,
     model_not_reviewed_count:audits.length-selected.length,
     blocked_segment_ids:Array.from(new Set(hard.concat(incomplete)
@@ -323,7 +331,7 @@ function skNQSummary_(audits,decisions,fullReview){
     human_reviewed_pass:selected.filter(function(a){return !!(decisions[String(a.id)]||{}).human_verified;}).length,
     single_model_auto_corrected_count:selected.filter(function(a){const d=decisions[String(a.id)]||{};return d.grade==="B_auto"&&skNQDecisionApproved_(d,true);}).length,
     corrected_ids:Object.keys(decisions).filter(function(id){
-      return ["B_verified","B_editorial","B_auto"].indexOf(decisions[id].grade)>=0;
+      return ["B_verified","B_editorial","B_auto","C_fallback"].indexOf(decisions[id].grade)>=0;
     }).map(Number)};
 }
 /**

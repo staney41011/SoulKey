@@ -15,7 +15,7 @@ const ctx=vm.createContext({
   Logger:{log:()=>{}},
   PropertiesService:{getScriptProperties:()=>({getProperty:()=>null})}
 });
-for(const file of ["NativeNext.gs","NativeQuality.gs","NativeAudio.gs"])
+for(const file of ["NativeNext.gs","NativeQuality.gs","NativeModalQuality.gs","NativeAudio.gs"])
   new vm.Script(fs.readFileSync(__dirname+"/"+file,"utf8"),
     {filename:file}).runInContext(ctx);
 const segments=[
@@ -88,3 +88,22 @@ assert.equal(ctx.skNQRevision_({...future,segments:future.segments.map(s=>({...s
 ctx.readJsonFile_=()=>current;
 assert.equal(ctx.skAudioPayload_(future,"es",[]).review,"not_approved","glossary pin cannot bypass full QA");
 console.log("PASS legacy and new glossary isolation with intact source and QA gates");
+
+
+// Best-effort C release is a different review scope, but publishes the actual selected text.
+const candidate1={text:"Paz y esperanza para todas las familias.",score:75,kind:"candidate"};
+const candidate2={text:"Paz y esperanza para todos los hogares.",score:60,kind:"candidate"};
+const fallback={grade:"C_fallback",review_provider:"modal",review_model:"google/gemma-4-26B-A4B-it",
+  approval_policy:"modal_single_model_c_best_of_two_v1",c_reviews:[{grade:"C",best:candidate1,attempt:1},{grade:"C",best:candidate2,attempt:2}],
+  corrected_text:candidate1.text,fallback_score:75};
+const decisions={"0":fallback,"1":{grade:"A",review_model:"gemma"}};
+const audits=ctx.skNQRisks_(future,draft,"es",expectedTerms.terms);
+const summary=ctx.skNQSummary_(audits,decisions,true);
+const fallbackReport={...current,decisions,audits,summary,state:"approved_risk_based"};
+ctx.readJsonFile_=()=>fallbackReport;
+const best=ctx.skAudioPayload_(future,"es",added);
+assert.equal(best.review,"approved_modal_best_effort");
+assert.equal(best.payload.segments[0].text,candidate1.text);
+assert.equal(ctx.skShareApprovedReview_(future.task,"es",best.review),true);
+assert.equal(ctx.skShareApprovedReview_(now.task,"es",best.review),false);
+console.log("PASS C fallback exact selected manuscript and TTS release, distinct scope");

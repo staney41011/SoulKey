@@ -227,11 +227,12 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
         }).length:0;
         if(currentQA){
           if(Number(source.period)>=266){
-            item.qa_policy="modal_single_model_structural_v1";
+            item.qa_policy="modal_single_model_c_best_of_two_v1";
+            item.qa_c_fallback_count=Number(report.summary&&report.summary.c_fallback_count||0);
             item.qa_job_state=String((report.modal_job||{}).state||"");
             item.qa_auto_retry_count=Object.values(report.decisions||{}).filter(function(d){return d.grade==="C";}).length;
           }
-          item.qa_reviewed=Number(report.summary&&report.summary.model_reviewed_pass||0);
+          item.qa_reviewed=Number(report.summary&&(report.summary.model_reviewed_complete||report.summary.model_reviewed_pass)||0);
           item.qa_required=Number(report.summary&&report.summary.model_review_required||0);
           item.blocked_segments=(report.summary&&report.summary.blocked_segment_ids||[]).slice(0,15);
           item.qa_issue=item.blocked_segments.map(function(sid){
@@ -320,7 +321,7 @@ function soulkeyStudioNativeStatus_(taskId,focusLang){
         const current=requested;
         const semanticReady=current && (
           current.review==="approved_english_final" ||
-          current.review==="approved_risk_based_not_full"||current.review==="approved_full_semantic");
+          current.review==="approved_risk_based_not_full"||current.review==="approved_full_semantic"||current.review==="approved_modal_best_effort");
         const currentTier=sourceReceipt && sourceReceipt.status==="done" &&
           semanticReady?"formal":"unverified";
         if(playback && sourceReceipt && current &&
@@ -694,10 +695,11 @@ function soulkeyStudioOverview_(taskId){
       const f=DriveApp.getFileById(r.file.id),meta=skPlaybackOwned_(f);
       if(!skPlaybackFileValid_(f)||!meta||meta.task!==id||meta.lang!==lang||
          meta.sha!==r.sha||meta.review!==r.review||meta.tier!=="formal"||!meta.source_mp3_id||
-         (lang!=="en"&&Number(registered.period)>=266&&meta.review!=="approved_full_semantic")||
+         (lang!=="en"&&Number(registered.period)>=266&&!["approved_full_semantic","approved_modal_best_effort"].includes(meta.review))||
          f.getName()!==r.file.name||Number(f.getSize())!==Number(r.file.size))return null;
       return {lang:lang,audio_selected:true,translation_ready:true,
         qa_state:lang==="en"?"english_final":"approved_risk_based",
+        qa_best_effort:meta.review==="approved_modal_best_effort",
         audio_state:"done",classroom_copy_state:"copied",classroom_copy_tier:"formal",
         classroom_copy_url:f.getUrl(),share_ready:true,
         recovery:soulkeyStudioRecoveryView_(id,lang,properties)};
@@ -746,11 +748,12 @@ function soulkeyStudioOverview_(taskId){
               return x.grade==="C"&&Number(x.repair_attempts||0)>=4;
             }).length:0;
             if(Number(source.period)>=266){
-              item.qa_policy="modal_single_model_structural_v1";
+              item.qa_policy="modal_single_model_c_best_of_two_v1";
+            item.qa_c_fallback_count=Number(report.summary&&report.summary.c_fallback_count||0);
               item.qa_job_state=String((report.modal_job||{}).state||"");
               item.qa_auto_retry_count=Object.values(report.decisions||{}).filter(function(d){return d.grade==="C";}).length;
             }
-            item.qa_reviewed=Number(report.summary&&report.summary.model_reviewed_pass||0);
+            item.qa_reviewed=Number(report.summary&&(report.summary.model_reviewed_complete||report.summary.model_reviewed_pass)||0);
             item.qa_required=Number(report.summary&&report.summary.model_review_required||0);
           }
         }

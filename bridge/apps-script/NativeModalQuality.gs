@@ -18,7 +18,7 @@ function soulkeyModalQAEnable(){
   const props=PropertiesService.getScriptProperties();
   props.setProperty("SOULKEY_MODAL_QA_ENABLED","yes");
   if(typeof soulkeyNextWake_==="function")soulkeyNextWake_("modal_qa_enabled");
-  return {ok:true,mode:SK_MODAL_QA_POLICY,enabled:true};
+  return {ok:true,mode:"modal_single_model_c_best_of_two_v1",enabled:true};
 }
 function skModalQAReadActive_(props){
   try{return JSON.parse(props.getProperty(SK_MODAL_QA_ACTIVE)||"null");}catch(_){return null;}
@@ -41,6 +41,23 @@ function skModalQACandidateValid_(item,text){
   }
   return true;
 }
+// Scores belong to the exact translation scored by this same model.
+function skModalQAScoreValid_(v){return Number.isInteger(v)&&v>=0&&v<=100;}
+function skModalQABest_(rows){
+  return rows.reduce(function(best,row){
+    return row&&skModalQAScoreValid_(row.score)&&String(row.text||"").trim()&&
+      (!best||row.score>best.score)?row:best;
+  },null);
+}
+function skModalQAFallbackValid_(d){
+  if(!d||d.grade!=="C_fallback"||d.review_provider!=="modal"||
+     d.review_model!==SK_MODAL_QA_MODEL||d.approval_policy!=="modal_single_model_c_best_of_two_v1"||
+     !Array.isArray(d.c_reviews)||d.c_reviews.length!==2||
+     d.c_reviews.some(function(r){return !r||r.grade!=="C"||!Number.isInteger(r.attempt)||r.attempt<1||
+       (r.best!==null&&(!r.best||!skModalQAScoreValid_(r.best.score)||!String(r.best.text||"").trim()));})||d.c_reviews[0].attempt>=d.c_reviews[1].attempt)return false;
+  const best=skModalQABest_(d.c_reviews.map(function(r){return r.best;}));
+  return !!best&&d.fallback_score===best.score&&d.corrected_text===best.text;
+}
 function skModalQADecision_(prior,item,answer,now){
   prior=prior||{};
   const attempts=Number(prior.repair_attempts||0)+1;
@@ -54,11 +71,31 @@ function skModalQADecision_(prior,item,answer,now){
     return Object.assign(base,{grade:"B_auto",corrected_text:String(answer.corrected_text).trim(),
       candidate_model:SK_MODAL_QA_MODEL});
   }
-  // Exponential cooldown with bounded per-segment attempt rate. Never release
-  // C; it can retry automatically the next day after four unsuccessful reviews.
-  const wait=attempts%4===0?24*60:Math.min(60,5*Math.pow(2,(attempts-1)%4));
-  return Object.assign(base,{grade:"C",corrected_text:"",
-    last_candidate:String(answer.corrected_text||prior.last_candidate||"").slice(0,12000),
+  // Count only complete, scored model replies. HTTP errors/malformed results never
+  // get here. If an A/B fails structural checks it is treated as non-passing.
+  let reviews=prior.approval_policy==="modal_single_model_c_best_of_two_v1"&&
+    Array.isArray(prior.c_reviews)?prior.c_reviews.slice(-1):[];
+  if(skModalQAScoreValid_(answer.draft_score)&&skModalQAScoreValid_(answer.candidate_score)){
+    const draft=skModalQACandidateValid_(item,item.target)?{
+      text:String(item.target).trim(),score:answer.draft_score,kind:"draft"}:null;
+    const candidate=skModalQACandidateValid_(item,answer.corrected_text)?{
+      text:String(answer.corrected_text).trim(),score:answer.candidate_score,kind:"candidate"}:null;
+    reviews.push({grade:"C",model_grade:answer.grade,reason:base.reason,
+      best:skModalQABest_([candidate,draft]),attempt:attempts});
+  }
+  const best=skModalQABest_(reviews.map(function(r){return r.best;}));
+  const policy={approval_policy:"modal_single_model_c_best_of_two_v1",c_reviews:reviews};
+  if(reviews.length===2&&best){
+    // This is explicitly best-effort release, NOT a semantic A/B pass.
+    return Object.assign(base,policy,{grade:"C_fallback",corrected_text:best.text,
+      fallback_score:best.score,candidate_model:SK_MODAL_QA_MODEL,
+      reason:"兩次未達驗收標準，依同模型評分擇優交付；"+base.reason});
+  }
+  // If both results are structurally unusable (e.g. wrong locked term or missing
+  // number), never publish a corrupt result. Remain fully automatic, with cooldown.
+  const wait=reviews.length===2?60:5;
+  return Object.assign(base,policy,{grade:"C",corrected_text:"",
+    last_candidate:best?best.text:String(answer.corrected_text||prior.last_candidate||"").slice(0,12000),
     next_retry_ms:now+wait*60000});
 }
 function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
@@ -140,7 +177,7 @@ function skModalQAWorker_(action,p){
   let wake=false;
   try{
     const job=skModalQAReadActive_(props);
-    if(action==="modal_qa_status")return {ok:true,enabled:skModalQAReady_(),policy:SK_MODAL_QA_POLICY,
+    if(action==="modal_qa_status")return {ok:true,enabled:skModalQAReady_(),policy:"modal_single_model_c_best_of_two_v1",
       active:job?{task:job.task,lang:job.lang,expires_ms:job.expires_ms}:null,
       pause_until_ms:Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)};
     if(!skModalQAReady_()||!skModalQAValidJob_(job,p.job_id))return {ok:false,reason:"job_not_current"};
@@ -174,7 +211,9 @@ function skModalQAWorker_(action,p){
       if(!Number.isInteger(x.id)||!input[id]||seen[id]||!["A","B","C"].includes(x.grade)||
          typeof x.reason!=="string"||typeof x.corrected_text!=="string"||
          x.reason.length>2000||x.corrected_text.length>12000||
-         (x.grade==="B"&&!x.corrected_text.trim()))return {ok:false,reason:"invalid_result_item"};
+         !skModalQAScoreValid_(x.draft_score)||!skModalQAScoreValid_(x.candidate_score)||
+         (x.grade!=="A"&&!x.corrected_text.trim())||
+         (x.grade==="A"&&(x.corrected_text.trim()||x.draft_score!==x.candidate_score)))return {ok:false,reason:"invalid_result_item"};
       seen[id]=true;
     }
     // Re-read authoritative current English/draft/glossary; no stale-result
@@ -195,12 +234,12 @@ function skModalQAWorker_(action,p){
     });
     old.decisions=decisions;old.audits=audits;old.glossary_snapshot=review.terms;
     old.summary=skNQSummary_(audits,decisions,true);old.state=old.summary.state;
-    old.review_scope=old.summary.review_scope;old.version="native-modal-single-model-qa-v1";
+    old.review_scope=old.summary.review_scope;old.version="native-modal-single-model-qa-v2";
     old.review_models=Array.from(new Set(Object.values(decisions).map(function(d){return d.review_model;}).filter(Boolean)));
     old.last_error="";old.updated_at=soulkeyNextNow_();old.modal_job.state="applied";old.modal_job.processed=processed;
     writeTextFile_(folder,skModalQAReportName_(job.lang),JSON.stringify(old,null,2),"application/json");
     props.deleteProperty(SK_MODAL_QA_ACTIVE);wake=true;
-    return {ok:true,processed:processed,progress:old.summary.model_reviewed_pass+"/"+old.summary.model_review_required};
+    return {ok:true,processed:processed,progress:old.summary.model_reviewed_complete+"/"+old.summary.model_review_required};
   }finally{
     lock.releaseLock();
     if(wake&&typeof soulkeyNextWake_==="function")soulkeyNextWake_("modal_qa_result");

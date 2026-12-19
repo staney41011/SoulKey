@@ -30,7 +30,7 @@ assert(nextSrc.includes("literal[4]=soulkeyNextSheetLiteral_(literal[4]);"));
 assert(nextSrc.includes("soulkeyNextSheetLiteral_(value):value;"));
 assert(nextSrc.includes("Number(b.period)-Number(a.period)"));
 assert(audioSrc.includes('Number(lesson.period)>=262 && lang!=="en"'));
-assert(audioSrc.includes('["approved_risk_based_not_full","approved_full_semantic"].indexOf(requested.review)<0'));
+assert(audioSrc.includes('["approved_risk_based_not_full","approved_full_semantic","approved_modal_best_effort"].indexOf(requested.review)<0'));
 assert(pilotSrc.includes("int(task_match.group(1))>=262 and not quality_key"));
 assert(pilotSrc.includes('"state":"qa_pending"'));
 
@@ -104,3 +104,4 @@ assert.equal(result.langs,"es");
 assert.equal(queued[0].task,"P262-L01");
 assert.equal(queued[0].stage,"pilot_tts");
 console.log("PASS P262 newer lesson priority, QA-gated TTS, 261 backward compatibility");
+

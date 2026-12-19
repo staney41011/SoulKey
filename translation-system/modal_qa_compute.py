@@ -2,14 +2,16 @@
 import modal
 from modal_qa_worker import MODEL, REVISION, SCHEMA, prompt, parse_result
 
+prepare_app=modal.App("soulkey-modal-quality-cache")
 app=modal.App("soulkey-modal-quality-ephemeral")
 vol=modal.Volume.from_name("soulkey-models")
-download_image=modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub")
+download_image=modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub").add_local_python_source("modal_qa_worker")
 gpu_image=(modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04",add_python="3.12")
-           .entrypoint([]).uv_pip_install("vllm==0.21.0","transformers==5.8.1"))
+           .entrypoint([]).uv_pip_install("vllm==0.21.0","transformers==5.8.1")
+           .add_local_python_source("modal_qa_worker"))
 model_path="/models/quality-cache/gemma4-"+REVISION
 
-@app.function(image=download_image,volumes={"/models":vol},timeout=600,cpu=2,memory=8192)
+@prepare_app.function(image=download_image,volumes={"/models":vol},timeout=600,cpu=2,memory=8192)
 def prepare():
     from huggingface_hub import snapshot_download
     from pathlib import Path

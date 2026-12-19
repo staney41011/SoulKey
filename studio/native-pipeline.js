@@ -239,12 +239,14 @@
       approved_risk_based:"QA 通過",
       draft_revision_error:"初譯版本不一致"
     };
-    const modal=item.qa_policy==="modal_single_model_structural_v1"&&item.qa_state!=="approved_risk_based";
+    const modal=["modal_single_model_structural_v1","modal_single_model_c_best_of_two_v1"].includes(item.qa_policy)&&item.qa_state!=="approved_risk_based";
     const base=modal&&item.qa_job_state==="queued"?"Modal 驗收中":
       modal&&item.qa_job_state==="deferred"?"Modal 自動重試":
       m[item.qa_state]||String(item.qa_state||"未開始");
-    return base+(item.qa_required?
-      " "+item.qa_reviewed+"/"+item.qa_required+" 段":"");
+    const fallback=Number(item.qa_c_fallback_count||0);
+    const effort=(fallback>0||item.qa_best_effort)?"（C 級擇優"+(fallback?" "+fallback+" 段":"")+"）":"";
+    return (item.qa_state==="approved_risk_based"&&effort?"QA 完成":base)+(item.qa_required?
+      " "+item.qa_reviewed+"/"+item.qa_required+" 段":"")+effort;
   }
   function audioText(item){
     return ({pending:"尚未派工",pending_source:"等待譯稿",queued:"配音佇列中",

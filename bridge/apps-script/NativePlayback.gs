@@ -101,7 +101,7 @@ function skPlaybackEnsure_(lesson,lang,sourceReceipt,requested,taskMeta){
   // checks. A technically valid MP3 must still be labeled unverified if
   // the text has not passed the chosen risk-based QA.
   const semanticReady=requested.review==="approved_english_final" ||
-    (requested.review==="approved_risk_based_not_full"||requested.review==="approved_full_semantic");
+    (requested.review==="approved_risk_based_not_full"||requested.review==="approved_full_semantic"||requested.review==="approved_modal_best_effort");
   const tier=(sourceReceipt.status==="done" && semanticReady)?
     "formal":"unverified";
   const suffix=tier==="unverified"?"_待驗收":"";
@@ -231,3 +231,4 @@ function soulkeyPlaybackStatus(){
     current_periods:sources.map(function(x){return x.period;})
       .filter(function(x,i,a){return a.indexOf(x)===i;})};
 }
+
