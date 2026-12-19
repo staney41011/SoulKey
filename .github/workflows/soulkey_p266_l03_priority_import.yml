@@ -1,0 +1,36 @@
+name: SoulKey P266 third lesson import
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-p266-l03-priority-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prioritize the third lesson and verify share coverage
+        env:
+          SOULKEY_AUDIO_RECONCILE_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+        run: |
+          PYTHONPATH=translation-system python -u - <<'PY'
+          from modal_qa_worker import bridge
+          import time
+          task="P266-L03"
+          for attempt in range(1,6):
+              try:
+                  r=bridge("p266_draft_audio_batch","",task_id=task)
+                  print("L03_PRIORITY",attempt,"imported",int(r.get("imported") or 0),"pending",int(r.get("pending_audio") or 0),"newly_queued",int(r.get("queued") or 0))
+                  s=bridge("share_status","",task_id=task)
+                  seen=sorted(f["language"] for f in s.get("diagnostics",[]) if f.get("verified_mp3") and f["language"] in {"en.mp3","es.mp3","th.mp3","id.mp3","km.mp3","vi.mp3"})
+                  print("L03_SHARE",",".join(seen))
+                  if len(seen)==6:
+                      break
+              except RuntimeError as e:
+                  print("L03_IMPORT_DEFERRED",str(e))
+              time.sleep(6)
+          else:
+              raise RuntimeError("not_all_six_links_ready")
+          PY
