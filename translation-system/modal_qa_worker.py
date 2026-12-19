@@ -121,17 +121,21 @@ def bridge(action,job_id,result=None,error=None):
     if result is not None:p["result"]=json.dumps(result,ensure_ascii=False,separators=(",",":"))
     if error:p["error"]=error
     # Responses may contain private lesson text; never log their body.
+    last_issue="bridge_unavailable"
     for delay in (0,2,5):
         if delay:time.sleep(delay)
         try:
             with urllib.request.urlopen(urllib.request.Request(url,data=urllib.parse.urlencode(p).encode(),method="POST"),timeout=90) as r:
                 v=json.loads(r.read())
             if v.get("ok"):return v
-            if v.get("reason")=="busy":continue
+            if v.get("reason")=="busy":
+                last_issue="bridge_busy"
+                continue
             raise RuntimeError("bridge_rejected")
         except (OSError,ValueError):
+            last_issue="bridge_unavailable"
             continue
-    raise RuntimeError("bridge_unavailable")
+    raise RuntimeError(last_issue)
 
 def smoke_request():
     return {"job_id":"00000000-0000-0000-0000-000000000001","task_id":"P266-L04","language":"es",
@@ -169,15 +173,22 @@ def main():
     args=parser.parse_args()
     try:
         if args.mode in {"activate","status"}:
-            answer=bridge("modal_qa_enable" if args.mode=="activate" else "modal_qa_status","")
-            print("MODAL_QA_CONTROL enabled="+str(bool(answer.get("enabled")))+" policy="+str(answer.get("policy",answer.get("mode",""))),flush=True)
+            try:
+                answer=bridge("modal_qa_enable" if args.mode=="activate" else "modal_qa_status","")
+                print("MODAL_QA_CONTROL enabled="+str(bool(answer.get("enabled")))+" policy="+str(answer.get("policy",answer.get("mode",""))),flush=True)
+            except RuntimeError as exc:
+                if args.mode!="status":raise
+                allowed={"bridge_busy","bridge_unavailable","bridge_auth_missing","bridge_rejected"}
+                error=str(exc) if str(exc) in allowed else "status_unavailable"
+                print("MODAL_QA_QUEUE_UNAVAILABLE "+error,flush=True)
+                answer=None
             if args.mode=="status":
                 # Existing signed read-only status route. Only fixed operational
                 # fields, never file links, credentials, errors, or lesson text.
-                job=answer.get("active") or {}
+                job=(answer or {}).get("active") or {}
                 task=str(job.get("task",""))
                 lang=str(job.get("lang",""))
-                snapshot={"active":bool(job),"pause_until_ms":int(answer.get("pause_until_ms") or 0)}
+                snapshot={"active":bool(job) if answer is not None else None,"pause_until_ms":int(answer.get("pause_until_ms") or 0) if answer is not None else None}
                 if re.fullmatch(r"P\d+-L\d+",task) and lang in LANGS:
                     snapshot.update({"task":task,"lang":lang,"expires_ms":int(job.get("expires_ms") or 0)})
                 print("MODAL_QA_QUEUE "+json.dumps(snapshot),flush=True)
@@ -216,7 +227,7 @@ def main():
     except Exception as exc:
         code=str(exc)
         allowed={"modal_budget_guard_stop","modal_api_missing","modal_credentials_not_configured",
-                 "modal_qa_no_valid_results","model_unavailable","model_timeout","smoke_quality_failed"}
+                 "modal_qa_no_valid_results","model_unavailable","model_timeout","smoke_quality_failed","bridge_busy","bridge_unavailable","bridge_auth_missing","bridge_rejected"}
         safe=code if code in allowed else "modal_qa_worker_failed"
         if args.mode=="job":
             try:bridge("modal_qa_fail",args.job_id,error=safe)
