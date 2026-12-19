@@ -4,7 +4,7 @@ const fs=require("node:fs");
 const vm=require("node:vm");
 const path=require("node:path");
 const source=fs.readFileSync(path.resolve(__dirname,"../../bridge/apps-script/Code.gs"),"utf8");
-const start=source.indexOf("function ttsShareLinks_(taskId) {");
+const start=source.indexOf("function ttsShareLinks_(");
 const stop=source.indexOf("function courseFilesOverview_(taskId)",start);
 assert(start>0&&stop>start);
 function item(name,id){
@@ -21,12 +21,15 @@ const folder={
 const context={
  skShareModern_:id=>Number(id.match(/^P(\d+)/)?.[1])>=263,
  skShareRead_:id=>({ok:true,task_id:id,central_index:true}),
+ skP266FastShare_:id=>({ok:true,task_id:id,central_index:true,fast:true}),
  lessonFolders_:()=>({lesson:{}}),
  cachedChildFolder_:()=>folder,
  formalDriveName_:(id,canonical)=>"formal_"+canonical
 };
 vm.createContext(context);
 vm.runInContext(source.slice(start,stop),context);
+assert.equal(context.ttsShareLinks_("P266-L01").fast,true);
+assert.equal(context.ttsShareLinks_("P266-L01",true).fast,undefined);
 const result=context.ttsShareLinks_("P258-L03");
 assert.equal(result.ok,true);
 const files=result.groups[0].files;
