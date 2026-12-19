@@ -128,11 +128,11 @@ def bridge(action,job_id,result=None,error=None,task_id=None,lang=None):
     last_issue="bridge_unavailable"
     # Retain completed inference in the same worker while the Apps Script
     # lock is busy. The standard claim/status retries remain short.
-    delays=(0,8,16,30,45,60,90) if action=="modal_qa_submit" else (0,8,15) if action in {"tick","audio"} else (0,2,5)
+    delays=(0,8,16,30,45,60,90) if action=="modal_qa_submit" else (0,8,15) if action in {"tick","audio","p266_draft_audio_batch"} else (0,2,5)
     for delay in delays:
         if delay:time.sleep(delay)
         try:
-            with urllib.request.urlopen(urllib.request.Request(url,data=urllib.parse.urlencode(p).encode(),method="POST"),timeout=300 if action=="tick" else 45 if action=="modal_qa_submit" else 90) as r:
+            with urllib.request.urlopen(urllib.request.Request(url,data=urllib.parse.urlencode(p).encode(),method="POST"),timeout=300 if action in {"tick","p266_draft_audio_batch"} else 45 if action=="modal_qa_submit" else 90) as r:
                 v=json.loads(r.read())
             if v.get("ok"):return v
             if action=="audio" and v.get("reason") in {"current_source_not_ready","awaiting_current_qa"}:
@@ -202,22 +202,19 @@ def sprint_translations():
             time.sleep(18)
 
 def sprint_audio():
-    # Re-check every complete language using the existing signed audio route.
-    # A current complete draft is required; partial drafts are never voiced.
-    deadline=time.monotonic()+16*60
-    for _ in range(4):
+    # Batch each lesson within the existing signed Apps Script lock. Drive
+    # revision checks and private runner duplicate prevention are unchanged.
+    deadline=time.monotonic()+14*60
+    while time.monotonic()<deadline:
         for task in ("P266-L01","P266-L04","P266-L03"):
-            for lang in ("es","id","km","vi","th"):
-                if time.monotonic()>deadline:return
-                try:
-                    response=bridge("audio","",task_id=task,lang=lang)
-                    state=str(response.get("reason") or response.get("status") or "")
-                    safe=state if state in {"current_source_not_ready","existing_run_active","queued","done","needs_review","ready_or_jobs_in_progress","awaiting_current_qa"} else ""
-                    print("P266_DRAFT_AUDIO "+task+"/"+lang+" queued="+str(int(response.get("queued") or 0))+" imported="+str(int(response.get("imported") or 0))+" state="+safe,flush=True)
-                except RuntimeError as exc:
-                    print("P266_DRAFT_AUDIO_DEFERRED "+task+"/"+lang+" "+str(exc),flush=True)
-                time.sleep(2)
-        time.sleep(30)
+            if time.monotonic()>deadline:return
+            try:
+                response=bridge("p266_draft_audio_batch","",task_id=task)
+                print("P266_DRAFT_AUDIO_BATCH "+task+" queued="+str(int(response.get("queued") or 0))+" imported="+str(int(response.get("imported") or 0))+" pending="+str(int(response.get("pending_audio") or 0)),flush=True)
+            except RuntimeError as exc:
+                print("P266_DRAFT_AUDIO_DEFERRED "+task+" "+str(exc),flush=True)
+            time.sleep(5)
+        time.sleep(12)
 
 def main():
     parser=argparse.ArgumentParser()

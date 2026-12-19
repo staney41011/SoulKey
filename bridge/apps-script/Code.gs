@@ -113,6 +113,13 @@ function doPost(e) {
       // reconciliation key. Never expose the ScriptApp trigger controls publicly.
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
+      if(nativeSheetsAction==="p266_draft_audio_batch"){
+        const task=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
+        if(!skP266DraftAudioSprint_(task)||!readTasks_().some(function(t){return t.id===task;}))
+          return json_({ok:false,reason:"outside_current_sprint"});
+        const output=soulkeyNextAudioTick(task);
+        return json_(Object.assign({stage:"p266_draft_audio_batch",task_id:task},output));
+      }
       if(nativeSheetsAction==="modal_qa_enable")return json_(soulkeyModalQAEnable());
       if(["modal_qa_claim","modal_qa_submit","modal_qa_fail","modal_qa_status"].indexOf(nativeSheetsAction)>=0){
         return json_(skModalQAWorker_(nativeSheetsAction,e.parameter||{}));
