@@ -2212,7 +2212,7 @@ function normalizedReviewSharePayload_(taskId, payloadJson) {
 }
 
 function publishReviewSharePayload_(taskId, payload) {
-  if(taskId==="P266-L03"){
+  if(taskId==="P266-L03"||Number((/^P(\d+)-/.exec(taskId)||[])[1])>=267){
     const folder=lessonFolders_(taskId).transcript;
     const manifest=readJsonFile_(folder,"zh-TW.review.manifest.json");
     const raw=readJsonFile_(folder,"segments.json");
@@ -2990,7 +2990,7 @@ function workerReviewPublish_(nonce, taskId, contentB64) {
 
   const props = PropertiesService.getScriptProperties();
   const githubToken = String(props.getProperty("GITHUB_TOKEN") || "").trim();
-  if(normalizedTaskId==="P266-L03")return {ok:true,drive_only:true,task_id:normalizedTaskId};
+  if(normalizedTaskId==="P266-L03"||Number((/^P(\d+)-/.exec(normalizedTaskId)||[])[1])>=267)return {ok:true,drive_only:true,task_id:normalizedTaskId};
   const path = "studio-review-cache/" + normalizedTaskId + "/zh.json";
 
   // Re-running AI polish can publish an obsolete snapshot after a human
@@ -3079,7 +3079,7 @@ function workerTranslationCheckpointPublish_(nonce, taskId, contentB64) {
 }
 
 function publishEnglishReviewCachePayload_(taskId, payload) {
-  if(taskId==="P266-L03")return {ok:true,drive_only:true};
+  if(taskId==="P266-L03"||Number((/^P(\d+)-/.exec(taskId)||[])[1])>=267)return {ok:true,drive_only:true};
   // English passages are grouped separately from the short Chinese segments.
   // NEVER write these rows into /zh.json: doing so would overwrite the
   // 400+ Chinese sentence editor with only ~40 English paragraphs.
@@ -3443,7 +3443,7 @@ function seedReviewCache_(taskId, githubToken) {
     };
   }
 
-  if(normalizedTaskId==="P266-L03"){
+  if(normalizedTaskId==="P266-L03"||Number((/^P(\d+)-/.exec(normalizedTaskId)||[])[1])>=267){
     const final=readJsonFile_(lessonFolders_(normalizedTaskId).transcript,"zh-TW.final.json");
     noteChineseReviewCacheResult_(normalizedTaskId,String(final&&final.finalized_at||""),{ok:true,drive_only:true});
     return {ok:true,drive_only:true,task_id:normalizedTaskId};
@@ -6458,7 +6458,7 @@ function loadZhReviewChunk_(folders, taskId, chunkIndex, startedAt) {
 
   const chunkCount = Math.max(1, Number(manifest.chunk_count || 1));
   const safeIndex = Math.max(0, Math.min(Number(chunkIndex || 0), chunkCount - 1));
-  if(taskId==="P266-L03"){
+  if(taskId==="P266-L03"||Number((/^P(\d+)-/.exec(taskId)||[])[1])>=267){
     const draft=readJsonFile_(folders.transcript,"zh-TW.modal-review-draft.json");
     if(draft&&Array.isArray(draft.segments)&&draft.segments.length===manifest.total_segments){
       return {ok:true,task_id:taskId,kind:"zh",load_ms:Date.now()-startedAt,
