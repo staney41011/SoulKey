@@ -3,6 +3,7 @@ This is a staging/compute adapter, not a formal Drive publisher."""
 from decimal import Decimal
 from pathlib import Path
 import hashlib
+import os
 import json
 import re
 import tempfile
@@ -27,19 +28,25 @@ def validate_input(task_id,wav):
         raise ValueError("source_duration_out_of_bounds")
     return duration,hashlib.sha256(wav.read_bytes()).hexdigest()
 
-def check_budget(modal, *, enforce=True):
-    # Keep telemetry even for explicitly authorized current-period QA.
-    # Do not modify the owner's actual Modal workspace spending limit.
-    try:
-        s=modal.Workspace.from_context().billing.summary()
-    except Exception:
-        if enforce:
-            raise
-        print("MODAL_BUDGET telemetry_unavailable",flush=True)
-        return
-    print("MODAL_BUDGET",s.metered_cost,s.billed_cost,flush=True)
-    if enforce and (s.billed_cost>Decimal("0") or s.metered_cost>Decimal("10")):
+def check_budget(modal, *, reserve="2.00"):
+    """Require a verified workspace $0 net spend limit, with a second local ceiling.
+
+    Never infer a workspace cap from a zero invoice. Never print balances or
+    accept an exception for a particular lesson. Only SDK compute is allowed.
+    """
+    if os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED") != "true":
         raise RuntimeError("modal_budget_guard_stop")
+    try:
+        summary=modal.Workspace.from_context().billing.summary()
+        billed=Decimal(str(summary.billed_cost))
+        used=Decimal(str(summary.metered_cost))
+        margin=Decimal(str(reserve))
+        if (not all(x.is_finite() for x in (used,billed,margin)) or billed!=0 or
+                used<0 or margin<=0 or used+margin>Decimal("27.00")):
+            raise ValueError()
+    except Exception:
+        raise RuntimeError("modal_budget_guard_stop") from None
+    print("MODAL_BUDGET guard_passed",flush=True)
 
 def measure_verified_speech(task_id,wav,receipt):
     import modal

@@ -14,7 +14,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: soulkey-modal-qa-${{ inputs.job_id || 'control' }}
+  group: ${{ (inputs.mode == 'job' || inputs.mode == 'smoke') && 'soulkey-modal-primary-zh' || 'soulkey-modal-qa-control' }}
+  queue: max
   cancel-in-progress: false
 jobs:
   quality:
@@ -29,6 +30,8 @@ jobs:
           MODE: ${{ inputs.mode }}
           JOB_ID: ${{ inputs.job_id }}
           SOULKEY_AUDIO_RECONCILE_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+          SOULKEY_MODAL_ZERO_SPEND_CONFIRMED: ${{ vars.SOULKEY_MODAL_ZERO_SPEND_CONFIRMED }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           MODAL_API: ${{ secrets.MODAL_API }}
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}

@@ -21,6 +21,11 @@ on:
         required: false
         default: ""
         type: string
+      emergency_kaggle:
+        description: Explicit last-resort Kaggle request for this run only
+        type: boolean
+        required: false
+        default: false
       runtime_nonce:
         description: Short-lived SoulKey runtime nonce
         required: true
@@ -43,8 +48,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  no_route:
+    if: ${{ !inputs.emergency_kaggle && (!(inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false') && (((inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE != 'true') || (inputs.stage != 'zh' && inputs.stage != 'en' && inputs.stage != 'multi' && inputs.stage != 'tts' && inputs.stage != 'pilot_tts' && inputs.stage != 'sheet_qa')) || vars.SOULKEY_CPU_WORKER_ENABLED == 'false')) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::No automatic CPU route is enabled for this request. Kaggle is reserved for a single explicit emergency run."
+          exit 1
   launch:
-    if: ${{ !(inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false') && (((inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE != 'true') || (inputs.stage != 'zh' && inputs.stage != 'en' && inputs.stage != 'multi' && inputs.stage != 'tts' && inputs.stage != 'pilot_tts' && inputs.stage != 'sheet_qa')) || vars.SOULKEY_CPU_WORKER_ENABLED == 'false') }}
+    if: ${{ inputs.emergency_kaggle && (!(inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && vars.SOULKEY_CPU_WORKER_ENABLED != 'false') && (((inputs.stage == 'zh' && vars.SOULKEY_ZH_CPU_OVERRIDE != 'true') || (inputs.stage != 'zh' && inputs.stage != 'en' && inputs.stage != 'multi' && inputs.stage != 'tts' && inputs.stage != 'pilot_tts' && inputs.stage != 'sheet_qa')) || vars.SOULKEY_CPU_WORKER_ENABLED == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -551,6 +564,8 @@ jobs:
       - name: Execute API translation or authorized Modal Chinese ASR
         shell: bash
         env:
+          SOULKEY_FREE_ONLY: '1'
+          SOULKEY_MODAL_ZERO_SPEND_CONFIRMED: ${{ vars.SOULKEY_MODAL_ZERO_SPEND_CONFIRMED }}
           SOULKEY_MODAL_ENABLED: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && '1' || '0' }}
           MODAL_API: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_API || '' }}
           MODAL_TOKEN_ID: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_TOKEN_ID || '' }}

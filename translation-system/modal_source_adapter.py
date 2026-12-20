@@ -1,5 +1,5 @@
 """Cloud I/O adapter for the existing, authenticated Modal GPU node.
-No CPU speech recognition, no public endpoints, no delegated Google credentials.
+Free-only mode may run the same pinned model on the GitHub hosted CPU.
 Only the verified lesson waveform goes to Modal.
 """
 import json
@@ -20,12 +20,61 @@ class SourceUnavailable(RuntimeError):
 def modal_enabled(task_id):
     return os.getenv("SOULKEY_MODAL_ENABLED") == "1" and valid_task_id(task_id)
 
+def use_free_cpu():
+    # Select before starting any GPU work. An ambiguous in-flight GPU error
+    # must not automatically launch a duplicate transcription.
+    if os.environ.get("SOULKEY_FREE_ONLY")!="1":return False
+    if os.getenv("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED")!="true":return True
+    try:
+        import modal
+        from modal_auth import configure
+        from modal_client import check_budget
+        configure()
+        check_budget(modal)
+        return False
+    except Exception:
+        return True
+
+def cpu_verified(wav,task_id,ident,kind,linked,glossary):
+    import sys
+    from modal_client import validate_input
+    duration,digest=validate_input(task_id,wav)
+    subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","-q",
+                    "faster-whisper==1.2.1","av>=11,<19"],check=True,timeout=600)
+    from faster_whisper import WhisperModel
+    from faster_whisper.audio import decode_audio
+    from faster_whisper.vad import get_speech_timestamps,VadOptions
+    from huggingface_hub import snapshot_download
+    from speech_coverage import METHOD
+    model_path=snapshot_download(repo_id="shooding/taiwan-breeze-asr-26",revision=REV,
+        allow_patterns=["model.bin","config.json","tokenizer.json","vocabulary.*","preprocessor_config.json"])
+    audio=decode_audio(str(wav),sampling_rate=16000)
+    stamps=get_speech_timestamps(audio,VadOptions())
+    proof={"method":METHOD,"sample_rate":16000,"sample_count":int(len(audio)),
+           "task_id":task_id,"source_sha256":digest,
+           "intervals":[[int(x["start"]),int(x["end"])] for x in stamps]}
+    model=WhisperModel(model_path,device="cpu",compute_type="int8",
+        cpu_threads=min(4,os.cpu_count() or 2),local_files_only=True)
+    prompt="以下是臺灣繁體中文講課逐字稿。"+"、".join(str(x) for x in list(glossary)[:60])[:320]
+    stream,_=model.transcribe(audio,language="zh",beam_size=3,condition_on_previous_text=False,
+                              initial_prompt=prompt,vad_filter=True)
+    raw=[{"start":float(x.start),"end":float(x.end),"text":x.text.strip()} for x in stream if x.text.strip()]
+    rows,q=prepare_asr_segments(raw,duration,proof)
+    q.update(source_sha256=digest,model_revision=REV,source_type=kind,video_id=ident,
+             asr_profile="github_cpu_int8",vad_proof=proof)
+    if linked:
+        from drive_source_registry import link_fingerprint
+        q["drive_file_fingerprint"]=link_fingerprint(linked)
+    print("[ASR] verified hosted CPU segments="+str(len(rows)),flush=True)
+    return rows,q
+
 def transcribe_verified(drive, folders, task, duration, glossary):
     if not modal_enabled(task["task_id"]):
         raise RuntimeError("modal_route_not_enabled")
     from modal_auth import configure
+    cpu=use_free_cpu()
     try:
-        configure()
+        if not cpu:configure()
     except ValueError:
         raise RuntimeError("modal_credentials_not_configured") from None
     ident=video_id(task["youtube_url"])
@@ -65,6 +114,8 @@ def transcribe_verified(drive, folders, task, duration, glossary):
         if not 60<=actual<=3600:
             raise RuntimeError("modal_source_duration_out_of_bounds")
         duration=actual if duration is None else duration
+        if cpu:
+            return cpu_verified(wav,task["task_id"],ident,kind,linked,glossary)
         # No Google tokens, cookies or external URLs are transmitted to Modal.
         receipt=stage_and_transcribe(task["task_id"],wav,glossary,work/"result")
         if receipt["task_id"]!=task["task_id"] or abs(receipt["duration"]-actual)>1:
@@ -90,7 +141,7 @@ def transcribe_verified(drive, folders, task, duration, glossary):
                            "speech_coverage_with_tolerance":quality["speech_coverage_with_tolerance"],
                            "approval":"structural_and_vad_checks_only"}
         print("[TRANSCRIPT QA] "+json.dumps(quality["qa"],ensure_ascii=False),flush=True)
-        quality.update(source_sha256=receipt["source_sha256"],
+        quality.update(source_sha256=receipt["source_sha256"],vad_proof=speech_evidence,
                        model_revision=REV,source_type=kind,video_id=ident,asr_profile=profile)
         if linked:
             from drive_source_registry import link_fingerprint

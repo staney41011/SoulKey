@@ -63,7 +63,7 @@ function skModalQABest_(rows){
   },null);
 }
 function skModalQAFallbackValid_(d){
-  if(!d||d.grade!=="C_fallback"||d.review_provider!=="modal"||
+  if(!d||d.grade!=="C_fallback"||!["modal","google_ai_studio"].includes(d.review_provider)||
      d.review_model!==SK_MODAL_QA_MODEL||d.approval_policy!=="modal_single_model_c_best_of_two_v1"||
      !Array.isArray(d.c_reviews)||d.c_reviews.length!==2||
      d.c_reviews.some(function(r){return !r||r.grade!=="C"||!Number.isInteger(r.attempt)||r.attempt<1||
@@ -147,7 +147,7 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   const props=PropertiesService.getScriptProperties(),now=Date.now();
   if(!skModalQAReady_())return {ok:true,reviewed:0,reason:"modal_qa_waiting_activation"};
   const sprint=Number(lesson.period)===266;
-  if(!sprint&&Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>now)return {ok:true,reviewed:0,reason:"modal_qa_budget_or_retry_cooldown"};
+  if(Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>now)return {ok:true,reviewed:0,reason:"modal_qa_budget_or_retry_cooldown"};
   const jobs=skModalQAReadJobs_(props).filter(function(x){return Number(x.expires_ms)>now;});
   skModalQAWriteJobs_(props,jobs);
   if(jobs.some(function(x){return x.task===lesson.task&&x.lang===lang;}))
@@ -223,10 +223,10 @@ function skModalQAWorker_(action,p){
        !old.modal_job||old.modal_job.id!==job.job_id)return {ok:false,reason:"report_mismatch"};
     if(action==="modal_qa_fail"){
       const error=String(p.error||"modal_qa_worker_failed");
-      const safe=/^(modal_budget_guard_stop|modal_api_missing|modal_credentials_not_configured|modal_qa_worker_failed|modal_qa_no_valid_results|model_unavailable|model_timeout)$/.test(error)?error:"modal_qa_worker_failed";
+      const safe=/^(modal_budget_guard_stop|free_gemma_unavailable|modal_api_missing|modal_credentials_not_configured|modal_qa_worker_failed|modal_qa_no_valid_results|model_unavailable|model_timeout)$/.test(error)?error:"modal_qa_worker_failed";
       old.last_error=safe;old.updated_at=soulkeyNextNow_();old.modal_job.state="deferred";
-      if(/^P266-L\d+$/.test(job.task)){
-        old.modal_job.retry_after_ms=Date.now()+(safe==="modal_budget_guard_stop"?0:2)*60000;
+      if(/^P266-L\d+$/.test(job.task)&&safe!=="modal_budget_guard_stop"&&safe!=="free_gemma_unavailable"){
+        old.modal_job.retry_after_ms=Date.now()+2*60000;
         wake=true;
       }else props.setProperty(SK_MODAL_QA_PAUSE,String(Date.now()+(safe==="modal_budget_guard_stop"?24*60:10)*60000));
       writeTextFile_(folder,skModalQAReportName_(job.lang),JSON.stringify(old,null,2),"application/json");
@@ -236,7 +236,7 @@ function skModalQAWorker_(action,p){
     let result;
     try{result=JSON.parse(String(p.result||""));}catch(_){return {ok:false,reason:"invalid_result"};}
     if(!result||result.job_id!==job.job_id||result.revision_key!==job.revision_key||
-       result.model!==SK_MODAL_QA_MODEL||!Array.isArray(result.items)||
+       result.model!==SK_MODAL_QA_MODEL||!["modal","google_ai_studio"].includes(result.provider||"modal")||!Array.isArray(result.items)||
        !result.items.length||result.items.length>req.items.length)return {ok:false,reason:"result_mismatch"};
     const input=Object.fromEntries(req.items.map(function(x){return [String(x.id),x];})),seen={};
     for(const x of result.items){
@@ -263,7 +263,9 @@ function skModalQAWorker_(action,p){
     result.items.forEach(function(answer){
       const id=String(answer.id),a=auditBy[id];
       if(!a||a.hard_errors.length||skNQDecisionApproved_(decisions[id],true))return;
-      decisions[id]=skModalQADecision_(decisions[id],input[id],answer,Date.now());processed++;
+      decisions[id]=skModalQADecision_(decisions[id],input[id],answer,Date.now());
+      decisions[id].review_provider=result.provider||"modal";
+      processed++;
     });
     old.decisions=decisions;old.audits=audits;old.glossary_snapshot=review.terms;
     old.summary=skNQSummary_(audits,decisions,true);old.state=old.summary.state;

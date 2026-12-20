@@ -13,11 +13,17 @@ def source_fingerprint(rows):
     return hashlib.sha256(json.dumps(canonical,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode("utf8")).hexdigest()
 
 def build_manual_draft(payload,task_id,speech_evidence=None):
-    if payload.get("task_id")!=task_id or payload.get("transcript_source")!="modal_taiwan_breeze":
+    if payload.get("task_id")!=task_id or payload.get("transcript_source") not in ("modal_taiwan_breeze","github_cpu_taiwan_breeze"):
         raise RuntimeError("manual_handoff_requires_verified_modal_source")
     quality=payload.get("quality") or {}
     if not quality.get("source_sha256") or not quality.get("video_id") or not quality.get("model_revision"):
         raise RuntimeError("manual_handoff_source_provenance_missing")
+    if payload.get("transcript_source")=="github_cpu_taiwan_breeze":
+        if not speech_evidence or not quality.get("vad_evidence_sha256"):
+            raise RuntimeError("cpu_vad_evidence_required")
+    if speech_evidence and quality.get("vad_evidence_sha256"):
+        digest=hashlib.sha256(json.dumps(speech_evidence,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        if digest!=quality["vad_evidence_sha256"]:raise RuntimeError("manual_handoff_vad_digest_mismatch")
     rows=payload.get("segments")
     if not isinstance(rows,list) or not rows:
         raise RuntimeError("manual_handoff_source_missing")
@@ -53,7 +59,7 @@ def prepare_manual_review(drive,folder,task_id,work,authorize,vad_provider=None)
     try:
         draft=build_manual_draft(raw,task_id,speech_evidence)
     except RuntimeError as exc:
-        if str(exc)!="transcript_coverage_or_repetition_failed" or speech_evidence is None:
+        if raw.get("transcript_source")=="github_cpu_taiwan_breeze" or str(exc)!="transcript_coverage_or_repetition_failed" or speech_evidence is None:
             raise
         from gap_repair import repair
         from transcript_qa import prepare_asr_segments

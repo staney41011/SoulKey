@@ -153,29 +153,72 @@ def smoke_request():
             {"id":2,"source":"Do not add water.","target":"Añade agua.","chinese_reference":"不要加水。","glossary":[]},
             {"id":3,"source":"The lesson starts at 9.","target":"La lección comienza a las 9.","chinese_reference":"課程在10點開始。","glossary":[]}]}
 
-def budget_enforced(req,smoke=False):
-    # Owner authorized temporary unlimited QA only for this week's P266.
-    # Smoke runs and all other periods keep the existing pilot guard.
-    return smoke or not re.fullmatch(r"P266-L\d+",str(req.get("task_id","")))
+def free_gemma_batch(req,client=None):
+    """Same Gemma 4 model as the English worker. No paid-model failover."""
+    from gemini_engine import GeminiClient
+    if client is None:
+        if not os.environ.get("GEMINI_API_KEY"):
+            raise RuntimeError("free_gemma_unavailable")
+        client=GeminiClient(text_model="gemma-4-26b-a4b-it",max_attempts=2,timeout=65)
+    fields={k:{"type":v.get("type","string"),**({"enum":v["enum"]} if "enum" in v else {})}
+            for k,v in SCHEMA["properties"].items()}
+    schema={"type":"object","properties":{"items":{"type":"array","items":{
+        "type":"object","properties":fields,"required":SCHEMA["required"]}}},"required":["items"]}
+    rules=prompt(req["language"],{}).split("Return one JSON object:")[0]
+    rows=[]
+    for pos in range(0,len(req["items"]),6):
+        group=req["items"][pos:pos+6]
+        query=(rules+"Review each input independently. Return a JSON object with an items array, "
+               "one answer per supplied id. Use exactly the supplied integer ids. Target language: "
+               +req["language"]+"\nINPUT DATA:\n"+json.dumps(group,ensure_ascii=False))
+        try:
+            reply,_=client.structured(query,schema,model="gemma-4-26b-a4b-it",thinking_level="low")
+            answer=reply.get("items")
+            if not isinstance(answer,list):continue
+            expected={x["id"] for x in group}
+            ids=[x.get("id") for x in answer if isinstance(x,dict)]
+            if len(ids)!=len(answer) or any(type(i) is not int or i not in expected for i in ids):
+                continue
+            for x in answer:
+                if ids.count(x["id"])!=1:continue
+                validated=parse_result(json.dumps(x),x["id"])
+                if validated:rows.append(validated)
+        except Exception:
+            # Return already validated paragraphs. Other ids stay pending.
+            if rows:break
+            raise RuntimeError("free_gemma_unavailable") from None
+        if pos+6<len(req["items"]):time.sleep(5)
+    return rows
+
+def budgeted_model(req,smoke=False):
+    if os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED")=="true":
+        try:
+            return run_model(req,smoke=smoke),"modal"
+        except RuntimeError as exc:
+            if str(exc)!="modal_budget_guard_stop":raise
+    print("QA_ROUTE free_gemma_4",flush=True)
+    return free_gemma_batch(req),"google_ai_studio"
 
 def run_model(req,smoke=False):
     import modal
     from modal_auth import configure
     from modal_client import check_budget
     configure()
-    check_budget(modal,enforce=budget_enforced(req,smoke))
+    check_budget(modal)
     from modal_qa_compute import app, prepare_app, prepare, evaluate
     # Detailed runtime output only for the synthetic test, never real lesson text.
     with (modal.enable_output() if smoke else nullcontext()):
         print("MODAL_QA_CACHE_APP_START",flush=True)
         with prepare_app.run():
             print("MODAL_QA_CACHE_START",flush=True)
+            check_budget(modal)
             prepare.remote()
         print("MODAL_QA_CACHE_READY",flush=True)
-        check_budget(modal,enforce=budget_enforced(req,smoke))
+        check_budget(modal)
         print("MODAL_QA_GPU_APP_START",flush=True)
         with app.run():
             print("MODAL_QA_INFERENCE_START",flush=True)
+            check_budget(modal)
             result=evaluate.remote(req)
         print("MODAL_QA_INFERENCE_END",flush=True)
         return result
@@ -263,7 +306,7 @@ def main():
             return
         req=validate_request(smoke_request() if args.mode=="smoke" else bridge("modal_qa_claim",args.job_id)["request"])
         if args.mode=="job" and req["job_id"]!=args.job_id:raise RuntimeError("job_identity_mismatch")
-        rows=run_model(req,smoke=args.mode=="smoke")
+        rows,provider=budgeted_model(req,smoke=args.mode=="smoke")
         if not rows:raise RuntimeError("modal_qa_no_valid_results")
         if args.mode=="smoke":
             # Known reversible negation error must not be accepted as A.
@@ -277,12 +320,12 @@ def main():
                     or re.search(r"\b10\b",by[3]["corrected_text"])):
                 raise RuntimeError("smoke_quality_failed")
         else:
-            result={"job_id":req["job_id"],"revision_key":req["revision_key"],"model":MODEL,"items":rows}
+            result={"job_id":req["job_id"],"revision_key":req["revision_key"],"model":MODEL,"provider":provider,"items":rows}
             bridge("modal_qa_submit",args.job_id,result=result)
         print("MODAL_QA_SUCCESS valid_items="+str(len(rows)),flush=True)
     except Exception as exc:
         code=str(exc)
-        allowed={"modal_budget_guard_stop","modal_api_missing","modal_credentials_not_configured",
+        allowed={"modal_budget_guard_stop","free_gemma_unavailable","modal_api_missing","modal_credentials_not_configured",
                  "modal_qa_no_valid_results","model_unavailable","model_timeout","smoke_quality_failed","bridge_busy","bridge_unavailable","bridge_auth_missing","bridge_rejected"}
         safe=code if code in allowed else "modal_qa_worker_failed"
         if args.mode=="job":

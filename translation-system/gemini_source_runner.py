@@ -390,7 +390,7 @@ def main():
         segments=None
         if safe:
             from zh_source_quality import native_cc, validate_coverage
-            rows,language,generated=([], "", False) if task.get("drive_source_url") else native_cc(video_id)
+            rows,language,generated=([], "", False) if task.get("drive_source_url") or os.getenv("SOULKEY_FREE_ONLY")=="1" else native_cc(video_id)
             if rows:
                 try:
                     candidate=normalize_transcript(rows)
@@ -405,16 +405,18 @@ def main():
         if safe and segments is None:
             from modal_source_adapter import modal_enabled, transcribe_verified, SourceUnavailable
             if modal_enabled(args.task_id):
-                print("[ASR] Modal Taiwan-Breeze primary GPU route",flush=True)
+                print("[ASR] Taiwan-Breeze budget-checked compute route",flush=True)
                 try:
                     segments,quality=transcribe_verified(drive,folders,task,duration,glossary)
                     selected_model="shooding/taiwan-breeze-asr-26"
-                    source="modal_taiwan_breeze"
+                    source="github_cpu_taiwan_breeze" if quality.get("asr_profile")=="github_cpu_int8" else "modal_taiwan_breeze"
                 except SourceUnavailable:
-                    if task.get("drive_source_url"):
+                    if task.get("drive_source_url") or os.getenv("SOULKEY_FREE_ONLY")=="1":
                         raise
                     print("[ASR] Authorized source unavailable; try independent Gemini video API",flush=True)
         if segments is None:
+            if os.getenv("SOULKEY_FREE_ONLY")=="1":
+                raise RuntimeError("free_source_unavailable")
             if task.get("drive_source_url"):
                 raise RuntimeError("registered_drive_source_failed_no_youtube_fallback")
             parsed, usage, selected_model = transcribe_youtube_with_model_fallback(

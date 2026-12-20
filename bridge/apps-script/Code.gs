@@ -90,6 +90,7 @@ function doGet(e) {
     service: "SoulKey Studio Bridge",
     message: "bridge-ready",
     audio_recovery_policy: "exact-tag-v1",
+    audio_delivery_policy: "bounded-exact-batch-v2",
     status_sheet: STATUS_SHEET_NAME,
     web_job_workflow: WORKFLOW_WEB_JOB,
     bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true
@@ -115,6 +116,9 @@ function doPost(e) {
       // reconciliation key. Never expose the ScriptApp trigger controls publicly.
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
+      if(["activate_next","prepare_english","delivery_health"].includes(nativeSheetsAction)){
+        return json_(skDeliveryControl_(nativeSheetsAction,String(e.parameter.native_sheets_task||"").trim()));
+      }
       if(nativeSheetsAction==="p266_draft_audio_batch"){
         const task=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
         if(!skP266DraftAudioSprint_(task)||!readTasks_().some(function(t){return t.id===task;}))
@@ -3645,13 +3649,21 @@ function resumeP259VerifiedWork_() {
   return receipt;
 }
 
-function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, bridgeUrl) {
+function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, bridgeUrl, autoEnglishSha) {
   const lock = LockService.getScriptLock();
   try{lock.waitLock(30000);}catch(e){
     return {ok:false,error:"dispatch_busy",message:"中央控制中心正在處理其他任務，這次尚未派工。請先更新中央狀態再重試。"};
   }
   try {
     const properties = PropertiesService.getScriptProperties();
+    if(autoEnglishSha){
+      const f=lessonFolders_(taskId),zh=readJsonFile_(f.transcript,"zh-TW.final.json");
+      const tasks=readTasks_(),active=soulkeyNextActivePeriod_(tasks);
+      if(stage!=="en"||!tasks.some(function(t){return t.id===taskId&&t.period===active&&t.schedule_status==="已排定";})||
+        !zh||soulkeyNextSha_(JSON.stringify(zh.segments))!==autoEnglishSha||
+        skAutoEnglishProtected_(f)||soulkeyHasActiveEnglish_(taskId))
+        return {ok:false,error:"english_source_or_status_changed"};
+    }
     const key = dispatchLeaseKey_(taskId, stage, lang, langs);
     const prior = properties.getProperty(key);
     if (prior) {

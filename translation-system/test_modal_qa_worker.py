@@ -1,6 +1,6 @@
 import unittest
 import json
-from modal_qa_worker import validate_request,smoke_request,parse_result,prompt,budget_enforced
+from modal_qa_worker import validate_request,smoke_request,parse_result,prompt,budgeted_model,free_gemma_batch
 from modal_client import check_budget
 from decimal import Decimal
 from types import SimpleNamespace
@@ -13,17 +13,34 @@ class TestQA(unittest.TestCase):
         self.assertEqual(validate_request(req),req)
         req["items"].append(req["items"][0])
         with self.assertRaises(ValueError):validate_request(req)
-    def test_p266_qa_budget_scope(self):
-        req=smoke_request()
-        self.assertFalse(budget_enforced(req))
-        self.assertTrue(budget_enforced(req,smoke=True))
-        self.assertTrue(budget_enforced({**req,"task_id":"P267-L01"}))
-        self.assertTrue(budget_enforced({**req,"task_id":"P265-L01"}))
-        billing=SimpleNamespace(summary=lambda:SimpleNamespace(metered_cost=Decimal("31"),billed_cost=Decimal("1")))
-        mod=SimpleNamespace(Workspace=SimpleNamespace(from_context=lambda:SimpleNamespace(billing=billing)))
-        check_budget(mod,enforce=False)
-        with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):
+    def test_workspace_limit_and_headroom(self):
+        summary=MagicMock()
+        mod=SimpleNamespace(Workspace=SimpleNamespace(from_context=lambda:SimpleNamespace(billing=SimpleNamespace(summary=summary))))
+        with patch.dict("os.environ",{"SOULKEY_MODAL_ZERO_SPEND_CONFIRMED":"false"}):
+            with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_budget(mod)
+            summary.assert_not_called()
+        with patch.dict("os.environ",{"SOULKEY_MODAL_ZERO_SPEND_CONFIRMED":"true"}):
+            for used,billed in [("nan","0"),("0","NaN"),("25.01","0"),("30","1"),("-2","0"),("1","0.001")]:
+                summary.return_value=SimpleNamespace(metered_cost=Decimal(used),billed_cost=Decimal(billed))
+                with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_budget(mod)
+            summary.return_value=SimpleNamespace(metered_cost=Decimal("9.74"),billed_cost=Decimal("0"))
             check_budget(mod)
+            summary.side_effect=OSError()
+            with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_budget(mod)
+    def test_free_route_has_no_legacy_exemption(self):
+        with patch.dict("os.environ",{"SOULKEY_MODAL_ZERO_SPEND_CONFIRMED":"false"}),patch("modal_qa_worker.run_model") as gpu,patch("modal_qa_worker.free_gemma_batch",return_value=[1]):
+            for period in (265,266,267):
+                self.assertEqual(budgeted_model({**smoke_request(),"task_id":"P%d-L01"%period}),([1],"google_ai_studio"))
+            gpu.assert_not_called()
+    def test_free_batch_matches_ids_and_uses_same_model(self):
+        a={"id":1,"source_status":"clear","draft_status":"faithful","repair_status":"not_needed",
+           "reason":"fine","corrected_text":"","draft_score":98,"candidate_score":98}
+        client=MagicMock()
+        client.structured.return_value=({"items":[a,{**a,"id":2},{**a,"id":2}]},None)
+        self.assertEqual([r["id"] for r in free_gemma_batch(smoke_request(),client)],[1])
+        self.assertEqual(client.structured.call_args.kwargs["model"],"gemma-4-26b-a4b-it")
+        client.structured.return_value=({"items":[{**a,"id":999}]},None)
+        self.assertEqual(free_gemma_batch(smoke_request(),client),[])
     def test_submit_retries_busy_without_model(self):
         busy=MagicMock()
         busy.__enter__.return_value.read.return_value=b'{"ok":false,"reason":"busy"}'

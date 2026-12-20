@@ -272,7 +272,7 @@ function skNQDecisionApproved_(d,fullReview){
   if(!d)return false;
   if(!fullReview)return ["A","B_verified","B_editorial"].includes(d.grade);
   if(d.grade==="C_fallback")return typeof skModalQAFallbackValid_==="function"&&skModalQAFallbackValid_(d);
-  if(d.grade==="B_auto")return d.review_provider==="modal"&&d.review_model==="google/gemma-4-26B-A4B-it"&&d.approval_policy==="modal_single_model_structural_v1"&&!!String(d.corrected_text||"").trim();
+  if(d.grade==="B_auto")return ["modal","google_ai_studio"].includes(d.review_provider)&&d.review_model==="google/gemma-4-26B-A4B-it"&&d.approval_policy==="modal_single_model_structural_v1"&&!!String(d.corrected_text||"").trim();
   if(!String(d.review_model||"").trim())return false;
   const producer=String(d.candidate_model||"").trim(),verifier=String(d.verified_model||"").trim();
   return d.grade==="A"||(d.grade==="B_verified"&&!!String(d.corrected_text||"").trim()&&

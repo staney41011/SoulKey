@@ -825,9 +825,12 @@ def main():
                 from modal_source_adapter import modal_enabled
                 def handoff_vad(raw,task_id):
                     q=raw.get("quality") or {}
-                    if (raw.get("task_id")!=task_id or raw.get("transcript_source")!="modal_taiwan_breeze"
+                    if (raw.get("task_id")!=task_id or raw.get("transcript_source") not in ("modal_taiwan_breeze","github_cpu_taiwan_breeze")
                             or q.get("model_revision")!=REV):
                         raise RuntimeError("manual_handoff_requires_verified_modal_source")
+                    if q.get("vad_proof"):return q["vad_proof"]
+                    if raw.get("transcript_source")=="github_cpu_taiwan_breeze":
+                        raise RuntimeError("cpu_vad_evidence_required")
                     return measure_saved_speech(task_id,q.get("source_sha256"),float(q.get("duration_seconds",0)))
                 def authorize_manual_handoff():
                     fresh=fetch_runtime(args.bridge_url,args.runtime_nonce)

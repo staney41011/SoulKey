@@ -735,7 +735,8 @@ function soulkeyNextWake_(reason){
   if(typeof ScriptApp==="undefined")return false;
   const props=PropertiesService.getScriptProperties();
   if(props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return false;
-  const lock=LockService.getScriptLock();
+  // Allow a completion to request one wake while Drive holds the script lock.
+  const lock=LockService.getUserLock?LockService.getUserLock():LockService.getScriptLock();
   if(!lock.tryLock(1000))return false;
   try{
     const existing=ScriptApp.getProjectTriggers().filter(function(t){return t.getHandlerFunction()==="soulkeyNextContinuation";});
@@ -821,6 +822,36 @@ function soulkeyNextCoordinator(){
     if(result)props.setProperty("SOULKEY_RECOVERY_LAST_TURN","manual");
     else{
       props.setProperty("SOULKEY_RECOVERY_LAST_TURN","normal");
+      // Drain ready releases before expensive Drive scans, even if the formal
+      // delivery index for a different period is current. Keep the next regular
+      // phase intact and allow it through after two back-to-back batches.
+      const turns=Number(props.getProperty("SOULKEY_AUDIO_RECOVERY_TURNS")||0);
+      if(turns<2&&typeof skAudioRecoveryBatch_==="function"){
+        let batch=null;
+        try{batch=skAudioRecoveryBatch_();}catch(_){Logger.log("[AUDIO-RECOVERY] batch deferred");}
+        if(batch){
+          props.setProperty("SOULKEY_AUDIO_RECOVERY_TURNS",String(turns+1));
+          props.setProperty(phaseKey,stages[phase]);
+          checkpoint.phase="audio";
+          checkpoint.state="returned";
+          checkpoint.reason=batch.reason;
+          checkpoint.attempted=batch.attempted;
+          checkpoint.finished=batch.finished;
+          checkpoint.pending=batch.pending_audio;
+          wakeAfter=batch.wake_soon;
+          return batch;
+        }
+      }
+      if(turns)props.deleteProperty("SOULKEY_AUDIO_RECOVERY_TURNS");
+      if(phase===0&&typeof skAutoEnglishTick_==="function"){
+        const next=skAutoEnglishTick_("");
+        if(next){
+          checkpoint.state=next.ok?"returned":"deferred";
+          checkpoint.reason=next.reason;
+          wakeAfter=!!next.queued;
+          return next;
+        }
+      }
       const auditKey="SOULKEY_NEXT_LAST_DELIVERY_AUDIT";
       let verified=null;
       try{verified=soulkeyNextIdleCheck_(props);}catch(e){
@@ -843,10 +874,8 @@ function soulkeyNextCoordinator(){
       // Skip truly idle phases only when there is ample remaining runtime.
       // Each actual processing stage retains its own execution and quota limits.
       for(let scan=0;scan<3;scan++){
-        const audioRecovery=phase===2&&typeof soulkeyNextAudioRecoveryTick_==="function"?
-          soulkeyNextAudioRecoveryTick_():null;
-        result=audioRecovery||(phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick());
-        if(audioRecovery||!soulkeyNextExplicitIdle_(result)||Number(result.pending_audio||0)>0||Date.now()-started>20000||scan===2)break;
+        result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
+        if(!soulkeyNextExplicitIdle_(result)||Number(result.pending_audio||0)>0||Date.now()-started>20000||scan===2)break;
         phase=(phase+1)%stages.length;
         checkpoint.phase=stages[phase];
         props.setProperty(phaseKey,stages[(phase+1)%stages.length]);
@@ -980,4 +1009,161 @@ function soulkeyRecoveryAuthorize(){
   };
   Logger.log("[SOULKEY-RECOVERY] "+JSON.stringify(ready));
   return ready;
+}
+
+// Registered lessons only. Automatic ASR verification is never a human edit.
+// A human Chinese Final always wins. Only the English reviewer can publish en.final.
+function skAutoSegmentsValid_(rows){
+  return Array.isArray(rows)&&rows.length>0&&rows.every(function(x,i){
+    return x&&Number.isSafeInteger(x.id)&&x.id===i&&Number.isFinite(x.start)&&
+      Number.isFinite(x.end)&&x.start>=0&&x.end>x.start&&(!i||x.start>=rows[i-1].start)&&
+      typeof x.text==="string"&&!!x.text.trim();
+  });
+}
+function skAutoChineseSource_(t,raw,report){
+  if(!raw||raw.task_id!==t.id||!t.url||raw.youtube_url!==t.url||
+     raw.language!=="zh-TW"||!["modal_taiwan_breeze","github_cpu_taiwan_breeze"].includes(raw.transcript_source)||
+     !skAutoSegmentsValid_(raw.segments))return null;
+  const q=raw.quality||{};
+  if(!/^[a-f0-9]{64}$/.test(q.source_sha256||"")||!q.model_revision||!q.video_id||
+     !Array.isArray(q.failed_checks)||q.failed_checks.length||!q.vad_method||
+     !Number.isFinite(q.duration_seconds)||q.duration_seconds<=0||
+     raw.segments[raw.segments.length-1].end>q.duration_seconds+1||
+     !Number.isFinite(q.speech_coverage_with_tolerance)||q.speech_coverage_with_tolerance>1||
+     q.speech_coverage_with_tolerance<Math.max(0.95,Number(q.min_speech_coverage)||0)||
+     !Number.isFinite(q.max_uncovered_speech_seconds)||q.max_uncovered_speech_seconds<0||
+     q.max_uncovered_speech_seconds>Math.min(5,Number(q.max_allowed_uncovered_speech_seconds)||5))return null;
+  // A skipped polish is a transcript, never an AI-edited or human-proofread text.
+  if(!report||report.source!=="segments.json"||!skAutoSegmentsValid_(report.segments)||
+     report.segments.length!==raw.segments.length||!report.segments.every(function(x,i){
+       const r=raw.segments[i];
+       return x.start===r.start&&x.end===r.end&&x.text===r.text;
+     }))return null;
+  return {language:"Traditional Chinese",task_id:t.id,finalized_at:new Date().toISOString(),
+    provenance:"automatic_asr_structural_vad",human_reviewed:false,
+    source_revision:soulkeyNextSha_(JSON.stringify(raw.segments)),segments:raw.segments};
+}
+function skAutoEnglishProtected_(f){
+  return ["en.final.json","en.review.draft.json","en.review.edits.json","en.json",
+    "zh-TW.vernacular.final.json"].some(function(name){return !!cachedFileId_(f.translation,name);});
+}
+function skAutoEnglishLane_(t,props){
+  const key="SOULKEY_EN_AUTO_"+t.id;
+  let prev={};try{prev=JSON.parse(props.getProperty(key)||"{}")||{};}catch(_){}
+  if(Number(prev.after||0)>Date.now())return null;
+  const f=lessonFolders_(t.id);
+  if(skAutoEnglishProtected_(f)||soulkeyHasActiveEnglish_(t.id))return null;
+  let zh=readJsonFile_(f.transcript,"zh-TW.final.json");
+  if(!zh){
+    if(t.zh_review||props.getProperty("SOULKEY_ZH_EDIT_STARTED_"+t.id)||
+        ["zh-TW.review.manifest.json","zh-TW.final.txt","zh-TW.final.srt"].some(
+          function(n){return !!cachedFileId_(f.transcript,n);}))return null;
+    zh=skAutoChineseSource_(t,readJsonFile_(f.transcript,"segments.json"),
+      readJsonFile_(f.transcript,"polish_report.json"));
+    if(!zh)return {ok:false,reason:"chinese_source_not_verified",task:t.id};
+    // Create-only, never use the human save path, never replace a newer file.
+    const fresh=readTasks_().filter(function(r){return r.id===t.id;});
+    if(fresh.length!==1||fresh[0].url!==t.url||fresh[0].zh_review||fresh[0].en||
+       props.getProperty("SOULKEY_ZH_EDIT_STARTED_"+t.id)||skAutoEnglishProtected_(f)||
+       cachedFileId_(f.transcript,"zh-TW.final.json"))return null;
+    f.transcript.createFile("zh-TW.final.json",JSON.stringify(zh),"application/json");
+    const saved=readJsonFile_(f.transcript,"zh-TW.final.json");
+    if(!saved||JSON.stringify(saved)!==JSON.stringify(zh))throw Error("automatic_source_readback_failed");
+  }
+  if(!skAutoSegmentsValid_(zh.segments)||!zh.finalized_at)return null;
+  const sha=soulkeyNextSha_(JSON.stringify(zh.segments));
+  if(zh.provenance==="automatic_asr_structural_vad"){
+    const raw=readJsonFile_(f.transcript,"segments.json");
+    if(!raw||raw.task_id!==t.id||raw.youtube_url!==t.url||sha!==zh.source_revision||
+       sha!==soulkeyNextSha_(JSON.stringify(raw.segments)))return null;
+    if(!t.zh_review){
+      const sheet=getSheetByName_(TASK_SHEET_NAME),row=taskInfo_(t.id).row;
+      if(sheet.getRange(row,1).getValue()!==t.id||sheet.getRange(row,9).getValue())return null;
+      sheet.getRange(row,9).setValue("完成");
+      sheet.getRange(row,19,1,2).setValues([[nowText_(),"中文自動檢核完成，未經人工校稿"]]);
+      props.setProperty(chineseReviewCacheRevisionKey_(t.id,"FINAL"),zh.finalized_at);
+    }
+  }
+  return {task:t.id,key:key,sha:sha,attempts:prev.sha===sha?Number(prev.attempts||0):0};
+}
+function skAutoEnglishTick_(focus){
+  const props=PropertiesService.getScriptProperties();
+  if(props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes"||
+     Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))<267)return null;
+  const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
+  if(!token||!props.getProperty("GEMINI_API_KEY"))return null;
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return null;
+  let job=null,problem=null;
+  try{
+    const rows=readTasks_(),period=soulkeyNextActivePeriod_(rows);
+    const pending=rows.filter(function(t){
+      return period>=267&&Number(t.period)===period&&/^P\d+-L\d+$/.test(t.id)&&
+        (!focus||focus===t.id)&&t.schedule_status==="已排定"&&t.asr==="完成"&&
+        (!t.en||t.en==="未開始"||t.en==="錯誤")&&!!t.url;
+    }).sort(function(a,b){return a.id.localeCompare(b.id);});
+    for(const t of pending){
+      if(rows.filter(function(x){return x.id===t.id;}).length!==1)continue;
+      try{
+        const lane=skAutoEnglishLane_(t,props);
+        if(!lane)continue;
+        if(!lane.sha){problem=lane;continue;}
+        job=lane;
+        // Reserve before releasing the lock, including ambiguous network failures.
+        const tries=job.attempts+1;
+        props.setProperty(job.key,JSON.stringify({sha:job.sha,attempts:tries,
+          after:Date.now()+(tries<3?50:360)*60000}));
+        break;
+      }catch(_){problem={ok:false,task:t.id,reason:"source_preflight_deferred"};}
+    }
+  }finally{lock.releaseLock();}
+  if(!job)return focus?problem:null;
+  const result=dispatchWorkflowIdempotently_(token,job.task,"en","","",
+    "https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec",job.sha);
+  return {ok:!!result.ok,task:job.task,queued:result.ok&&!result.duplicate?1:0,
+    reason:!result.ok?"english_dispatch_deferred":result.duplicate?"english_in_progress":"english_draft_requested"};
+}
+// Signed controller. A new registration alone cannot switch the live period.
+function skDeliveryControl_(mode,scope){
+  const props=PropertiesService.getScriptProperties();
+  const rows=readTasks_(),current=soulkeyNextActivePeriod_(rows);
+  const period=mode==="activate_next"&&/^P[1-9]\d+$/.test(scope)?Number(scope.slice(1)):current;
+  const tasks=rows.filter(function(t){return Number(t.period)===period;});
+  let answer={ok:true,stage:"native_sheets",mode:mode};
+  if(mode==="activate_next"){
+    if(!/^P[1-9]\d+$/.test(scope)||period<267||period!==current+1||!tasks.length||
+       props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes"||
+       tasks.some(function(t){return !t.id.startsWith("P"+period+"-L")||!t.url||!t.lecturer||
+           t.schedule_status!=="已排定"||t.asr!=="完成";})||
+       new Set(tasks.map(function(t){return t.id;})).size!==tasks.length)
+      return Object.assign(answer,{ok:false,reason:"period_not_ready_or_changed"});
+    for(const t of tasks){
+      const raw=readJsonFile_(lessonFolders_(t.id).transcript,"segments.json");
+      if(!raw||raw.task_id!==t.id||raw.youtube_url!==t.url||!skAutoSegmentsValid_(raw.segments))
+        return Object.assign(answer,{ok:false,reason:"registered_source_mismatch"});
+    }
+    const a=soulkeyStudioActivatePeriod_({period:period,expected_period:current});
+    if(!a.ok)return Object.assign(answer,{ok:false,reason:a.reason});
+    if(current!==period)soulkeyNextWake_("period_activated");
+  }else if(mode==="prepare_english"){
+    if(!tasks.some(function(t){return t.id===scope;}))
+      return Object.assign(answer,{ok:false,reason:"outside_active_period"});
+    const r=skAutoEnglishTick_(scope);
+    answer.reason=r?r.reason:"no_new_work";
+    answer.ok=!r||r.ok;
+  }
+  const pending=skAudioRecoveryRows_();
+  answer.status={enabled:props.getProperty("SOULKEY_NEXT_ENABLED")==="yes",
+    registered_lessons:tasks.map(function(t){return t.id;}),
+    coordinator_trigger_count:ScriptApp.getProjectTriggers().filter(function(t){
+      return t.getHandlerFunction()==="soulkeyNextCoordinator";}).length};
+  answer.diagnostics=tasks.map(function(t){
+    const f=lessonFolders_(t.id),zh=readJsonFile_(f.transcript,"zh-TW.final.json");
+    const draft=readJsonFile_(f.translation,"en.json"),en=readJsonFile_(f.translation,"en.final.json");
+    const count=function(x){return x&&Array.isArray(x.segments)?x.segments.length:0;};
+    return {task:t.id,period:period,zh_source:count(zh),zh_auto:!!(zh&&zh.human_reviewed===false),
+      en_draft:count(draft),en_final:count(en),audio_expected:soulkeyNextSelectedCodes_(t.id,"audio").length,
+      pending_import:pending.filter(function(x){return x.task===t.id;}).length};
+  });
+  return answer;
 }

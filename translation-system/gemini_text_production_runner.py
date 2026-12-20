@@ -666,6 +666,21 @@ def stage_en(client, drive, sheets, task, folders, glossary_rows, workdir, *, ru
         client, source_segments, glossary_rows, "en",
         cached_rows=cache, checkpoint_callback=save_checkpoint,
     )
+    # An English draft must never replace a human edit that appeared while the
+    # model was running. Recheck the exact source and course before publishing.
+    if os.getenv("SOULKEY_FREE_ONLY")=="1":
+        fresh=find_task(sheets,task["task_id"])
+        if not fresh or any(fresh[k]!=task[k] for k in ("period","lesson","sheet_row")):
+            raise RuntimeError("english_task_changed_during_translation")
+        recheck=workdir / "verify-source.json"
+        if not download_json(drive,folders["transcript"],"zh-TW.final.json",recheck):
+            raise RuntimeError("english_source_missing_during_translation")
+        current=json.loads(recheck.read_text(encoding="utf-8"))
+        if source_fingerprint(normalize_segments(current))!=source_sha:
+            raise RuntimeError("english_source_changed_during_translation")
+        if any(find_file(drive,folders["translation"],n) for n in (
+                "en.final.json","en.review.edits.json","en.review.draft.json")):
+            raise RuntimeError("protected_english_review_exists")
     output = write_result_set(
         workdir / "en",
         "en",
