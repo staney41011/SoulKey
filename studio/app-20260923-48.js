@@ -541,6 +541,9 @@ function normalizeTask(t){
 
 function remoteStageStatus(task, stageKey){
   if(!task || !task.remoteStages) return null;
+  if(stageKey==="zh"&&Number(task.period)>=267&&task.zh_review==="完成"&&
+     task.remoteStages.zh?.status==="needs_review")
+    return {...task.remoteStages.zh,status:"done",progress:100,message:"已建立中文底稿"};
   if(task.remoteStages[stageKey]) return normalizeRemoteStatus(task.remoteStages[stageKey]);
 
   if(stageKey==="zh"){
@@ -833,7 +836,7 @@ function fetchReviewPayload(taskId,kind="zh",options={}){
   return promise;
 }
 function prefetchReviewPayloads(taskId){
-  if(!taskId) return;
+  if(!taskId||studioDriveReview(taskId)) return;
   fetchReviewPayload(taskId,"zh").catch(()=>{});
   fetchReviewPayload(taskId,"en").catch(()=>{});
 }
@@ -1019,7 +1022,7 @@ async function loadZhReviewFromGithub(taskId,options={}){
     "working"
   );
 
-  if(taskId==="P266-L03"){
+  if(taskId==="P266-L03"||studioDriveReview(taskId)){
     setZhReviewLoadState("直接讀取 Google Drive 最新中文稿…","working");
     if(!requestReviewData(taskId,"zh",0,generation))failZhLoad("請先連線控制中心");
     return;
@@ -1167,7 +1170,31 @@ function requestReviewData(taskId,kind,chunkIndex=0,generation=zhLoadGeneration)
     ...(kind==="zh"?{client_review_generation:generation}:{})
   });
 }
+// Modern review links carry only the course id. The authenticated central
+// snapshot must contain the course before a link can open the editor.
+function studioDriveReview(taskId){
+  return Number((/^P(\d+)-L\d+(?:-R\d+)?$/.exec(String(taskId||""))||[])[1])>=267;
+}
+let studioReviewOpened=false;
+function openRegisteredReviewLink(){
+  if(studioReviewOpened||!bridgeAuthenticated)return;
+  const params=new URLSearchParams(window.location.search);
+  const id=String(params.get("review")||"");
+  if(!studioDriveReview(id))return;
+  const t=tasks.find(x=>x.id===id);
+  if(!t||!confirmedRemoteTaskIds.has(id))return;
+  studioReviewOpened=true;
+  selectedPeriod=Number(t.period);
+  if(params.get("step")==="zh")openTaskReview(id);
+  else openEnglishReview(id);
+}
 function quickReviewUrl(task,step=""){
+  if(studioDriveReview(task?.id)){
+    const dest=new URL("./",window.location.href);
+    dest.searchParams.set("review",task.id);
+    dest.searchParams.set("step",step==="en"?"en":"zh");
+    return dest.toString();
+  }
   const videoId=youtubeVideoIdFromUrl(task?.url||"");
   const url=new URL("./review.html",window.location.href);
   url.searchParams.set("task",String(task?.id||""));
@@ -1177,6 +1204,7 @@ function quickReviewUrl(task,step=""){
 }
 
 function openQuickReview(taskId){
+  if(studioDriveReview(taskId))return openEnglishReview(taskId);
   if(taskId==="P266-L03")return openTaskReview(taskId);
   const task=tasks.find(x=>x.id===taskId);
   if(!task) return;
@@ -1248,10 +1276,10 @@ function renderTasks(){
         '<div class="course-task-actions">'+
           '<button class="ghost task-review-btn" data-review-task="'+escapeHtml(t.id)+'" '+
             (!(remoteStageStatus(t,"zh") && ["needs_review","done"].includes(remoteStageStatus(t,"zh").status)) ? "disabled" : "")+
-            '>人工中文定稿</button>'+
+            '>'+(studioDriveReview(t.id)?'檢視中文稿':'人工中文定稿')+'</button>'+
           '<button class="ghost task-quick-btn" data-quick-task="'+escapeHtml(t.id)+'" '+
             (!(remoteStageStatus(t,"zh") && ["needs_review","done"].includes(remoteStageStatus(t,"zh").status)) ? "disabled" : "")+
-            '>快速流程</button>'+
+            '>'+(studioDriveReview(t.id)?'英文校稿':'快速流程')+'</button>'+
           '<button class="primary task-next-btn" data-next-task="'+escapeHtml(t.id)+'" '+
             (complete || !cloudConfirmed || (nextRemote && ["queued","running"].includes(nextRemote.status)) ? "disabled" : "")+'>'+
             (complete
@@ -2943,7 +2971,7 @@ function openTaskReview(taskId){
       if(old&&!localStorage.getItem(key))localStorage.setItem(key,old);
     }catch(_){}
   }
-  const cached=task.id==="P266-L03"?null:readReviewCache(task.id,"zh");
+  const cached=task.id==="P266-L03"||studioDriveReview(task.id)?null:readReviewCache(task.id,"zh");
   zhReviewCachedPreview=!!cached;
   if(cached){
     currentZhReviewAll=(cached.segments||[]).slice();
@@ -2961,7 +2989,7 @@ function openTaskReview(taskId){
   window.setTimeout(updateZhReviewVideoFloat,0);
   loadZhReviewFromGithub(task.id);
   // Metadata-only check: never wait for Drive before rendering GitHub.
-  if(bridgeAuthenticated && task.id!=="P266-L03"){
+  if(bridgeAuthenticated && task.id!=="P266-L03" && !studioDriveReview(task.id)){
     jsonpBridgeRequest({action:"review_cache_status",task_id:task.id});
   }
 }
@@ -4260,6 +4288,13 @@ async function openEnglishReview(taskId){
     requestReviewData(taskId,"en",0);
     return;
   }
+  if(Number((/^P(\d+)-/.exec(taskId)||[])[1])>=267){
+    currentEnglishReview=[];
+    list.innerHTML='<div class="empty">正在讀取 Drive 英文校稿進度…</div>';
+    if(!requestReviewData(taskId,"en",0))
+      list.innerHTML='<div class="empty">請先連線控制中心，再開啟英文校稿。</div>';
+    return;
+  }
   const preview=readReviewCache(taskId,"en");
   if(preview?.segments?.length){
     renderEnglishReview(englishReviewItemsFromGithub(preview,true));
@@ -5465,6 +5500,7 @@ window.addEventListener("message",event=>{
       }
       bridgeAuthenticated=true; // first verified central snapshot
       mergeRemoteTasks(data.tasks||[]);
+      openRegisteredReviewLink();
       window.SoulKeyNativeUI?.requestPeriod(jsonpBridgeRequest);
       jsonpBridgeRequest({action:"glossary_list"});
       const backendText=document.getElementById("backend-text");
@@ -5688,7 +5724,7 @@ window.addEventListener("message",event=>{
       requestEnglishCloudOverrides(data.task_id);
       // For earlier Drive-completed lessons, seed a separate GitHub /en.json
       // only once. Future opening is fast and will not touch Chinese /zh.json.
-      if(bridgeAuthenticated && data.task_id &&
+      if(bridgeAuthenticated && data.task_id && !studioDriveReview(data.task_id) &&
          data.source!=="en.review.draft.json" &&
          Array.isArray(data.segments) && data.segments.length &&
          !englishCacheSeedRequested.has(data.task_id)){

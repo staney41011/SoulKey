@@ -1198,8 +1198,15 @@ window.addEventListener("beforeunload",event=>{
   }
 });
 
-updateOutputSummary();
-mountPlayer();
-jsonpBridgeRequest({action:"status_health"});
-loadReview();
-jsonpBridgeRequest({action:"review_cache_status",task_id:taskId});
+if(Number((/^P(\d+)-L\d+(?:-R\d+)?$/.exec(taskId)||[])[1])>=267){
+  const studio=new URL("./",location.href);
+  studio.searchParams.set("review",taskId);
+  studio.searchParams.set("step",requestedStep==="zh"?"zh":"en");
+  location.replace(studio.toString());
+}else{
+  updateOutputSummary();
+  mountPlayer();
+  jsonpBridgeRequest({action:"status_health"});
+  loadReview();
+  jsonpBridgeRequest({action:"review_cache_status",task_id:taskId});
+}
