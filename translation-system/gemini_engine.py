@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 import os
 import re
 import time
@@ -214,6 +215,21 @@ def _default_transport(url, headers, payload, timeout):
         return exc.code, exc.read()
 
 
+def _quota_delay(body):
+    """Honor a short provider cooldown. Let the checkpoint handle long waits."""
+    if re.search(r"per[ _-]*day|daily quota|limit:\s*0\b", body, re.I):
+        return None
+    match = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body)
+    if not match:
+        match = re.search(r"retry in\s+(\d+(?:\.\d+)?)s\b", body, re.I)
+    if not match:
+        return 65
+    delay = float(match.group(1))
+    if delay > 120:
+        return None
+    return max(5, math.ceil(delay) + 2)
+
+
 class GeminiClient:
     def __init__(
         self,
@@ -282,7 +298,10 @@ class GeminiClient:
             if not retryable or attempt >= self.max_attempts:
                 break
 
-            wait = min(2 ** (attempt - 1), 8)
+            wait = (_quota_delay(body_text) if int(status) == 429
+                    else min(2 ** (attempt - 1), 8))
+            if wait is None:
+                break
             print(
                 f"[GEMINI] {status}；{wait}s 後重試 "
                 f"({attempt}/{self.max_attempts})",

@@ -643,7 +643,11 @@ function soulkeyStudioRecoveryTick_(){
   }catch(e){j.reason=String(e&&e.message||e).slice(0,180);j.attempts=Number(j.attempts||0)+1;
     if(j.attempts>=72||j.reason==="source_rows_changed_requires_normal_sync")j.state="blocked";}
   j.updated_at=new Date().toISOString();
-  j.due_ms=Date.now()+(result.ok?60000:300000);
+  // Older, explicitly draft-only courses cannot pass formal QA while that
+  // exception is in effect. Preserve the request without polling each minute.
+  const historicalDraft=j.reason==="p266_draft_audio_sprint"&&
+    Number(all.SOULKEY_ACTIVE_PRODUCTION_PERIOD)>266&&/^P266-L/.test(j.task_id);
+  j.due_ms=Date.now()+(historicalDraft?6*3600000:result.ok?60000:300000);
   // Only replace the exact registered revision; never clobber a newer request.
   const current=soulkeyStudioRecoveryRead_(j.task_id,j.lang);
   if(current&&current.created_at===j.created_at&&current.source_revision===j.source_revision)

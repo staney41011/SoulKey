@@ -819,7 +819,13 @@ function soulkeyNextCoordinator(){
       if(typeof soulkeyRecoveryInboxTick_==="function")result=soulkeyRecoveryInboxTick_();
       if(!result)result=soulkeyStudioRecoveryTick_();
     }
-    if(result)props.setProperty("SOULKEY_RECOVERY_LAST_TURN","manual");
+    if(result){
+      // A completed manual attempt did not run the scheduled phase. Keep it
+      // for the next tick. The precommitted rotation still covers timeouts.
+      props.setProperty("SOULKEY_RECOVERY_LAST_TURN","manual");
+      props.setProperty(phaseKey,stages[phase]);
+      checkpoint.phase="manual_recovery";
+    }
     else{
       props.setProperty("SOULKEY_RECOVERY_LAST_TURN","normal");
       // Drain ready releases before expensive Drive scans, even if the formal
@@ -843,15 +849,6 @@ function soulkeyNextCoordinator(){
         }
       }
       if(turns)props.deleteProperty("SOULKEY_AUDIO_RECOVERY_TURNS");
-      if(phase===0&&typeof skAutoEnglishTick_==="function"){
-        const next=skAutoEnglishTick_("");
-        if(next){
-          checkpoint.state=next.ok?"returned":"deferred";
-          checkpoint.reason=next.reason;
-          wakeAfter=!!next.queued;
-          return next;
-        }
-      }
       const auditKey="SOULKEY_NEXT_LAST_DELIVERY_AUDIT";
       let verified=null;
       try{verified=soulkeyNextIdleCheck_(props);}catch(e){
@@ -874,6 +871,17 @@ function soulkeyNextCoordinator(){
       // Skip truly idle phases only when there is ample remaining runtime.
       // Each actual processing stage retains its own execution and quota limits.
       for(let scan=0;scan<3;scan++){
+        // Translation may be reached from idle audio or QA. Check for a
+        // resumable English draft on that path as well as the first phase.
+        if(phase===0&&typeof skAutoEnglishTick_==="function"){
+          const next=skAutoEnglishTick_("");
+          if(next){
+            checkpoint.state=next.ok?"returned":"deferred";
+            checkpoint.reason=next.reason;
+            wakeAfter=!!next.queued;
+            return next;
+          }
+        }
         result=phase===0?soulkeyNextTick():phase===1?soulkeyNextQATick():soulkeyNextAudioTick();
         if(!soulkeyNextExplicitIdle_(result)||Number(result.pending_audio||0)>0||Date.now()-started>20000||scan===2)break;
         phase=(phase+1)%stages.length;

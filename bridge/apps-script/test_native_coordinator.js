@@ -30,4 +30,31 @@ assert.equal(props.get("SOULKEY_NEXT_COORDINATOR_PHASE"),"translation");
 assert.equal(heartbeats[0][0],"qa");
 assert.equal(heartbeats[0][1],"interrupted");
 assert.equal(JSON.parse(props.get("SOULKEY_NEXT_COORDINATOR_RUNTIME")).estimated_timeout_ms,360000);
+
+// A previous-period manual repair must not consume the turn for the
+// scheduled phase. Idle audio can also reach translation on the same tick.
+const phaseKey="SOULKEY_NEXT_COORDINATOR_PHASE";
+ctx.soulkeyStudioRecoveryTick_=()=>({ok:true,reason:"p266_draft_audio_sprint"});
+ctx.soulkeyNextAudioTick=()=>({ok:true,queued:0,imported:0});
+ctx.soulkeyNextQATick=()=>({ok:true,reviewed:0});
+let handoffs=0;
+ctx.skAutoEnglishTick_=focus=>{
+  assert.equal(focus,"");
+  assert.equal(props.get(phaseKey),"qa");
+  handoffs++;
+  return {ok:true,queued:1,reason:"english_draft_requested"};
+};
+for(const start of ["qa","audio","translation"]){
+  props.set(phaseKey,start);
+  assert.equal(ctx.soulkeyNextCoordinator().reason,"p266_draft_audio_sprint");
+  assert.equal(props.get(phaseKey),start);
+  assert.equal(ctx.soulkeyNextCoordinator().reason,"english_draft_requested");
+  assert.equal(props.get(phaseKey),"qa");
+}
+assert.equal(handoffs,3);
+assert.equal(calls.length,5);
+ctx.soulkeyStudioRecoveryTick_=()=>null;
+ctx.skAutoEnglishTick_=()=>null;
+ctx.soulkeyNextCoordinator();
+assert.equal(calls[5],"translation");
 console.log("COORDINATOR_SERIAL_PHASES_AND_TIMEOUT_RECOVERY_OK");

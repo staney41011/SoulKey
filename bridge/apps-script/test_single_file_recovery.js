@@ -35,6 +35,21 @@ item={...item,share_ready:false};ctx.soulkeyStudioRecoveryRegister_(req);
 sourceRevision="rev-b";due();ctx.soulkeyStudioRecoveryTick_();
 assert.equal(ctx.soulkeyStudioRecoveryRead_("P264-L01","th").state,"blocked");
 assert.equal(calls.length,3,"changed source cannot dispatch any new work");
+// A historical draft-only episode can neither receive a false approval nor
+// consume one recovery turn every minute while the current period is waiting.
+props.set("SOULKEY_ACTIVE_PRODUCTION_PERIOD","267");
+const prior={task_id:"P266-L04",lang:"th",source_revision:"older"};
+ctx.soulkeyStudioNativeStatus_=()=>({ok:true,english_final_ready:true,source_revision:"older",
+  languages:[{lang:"th",audio_selected:true,translation_ready:true,qa_state:"pending_qa"}]});
+ctx.soulkeyNextQAOneBatch_=()=>({ok:true,reviewed:0,reason:"p266_draft_audio_sprint"});
+assert.equal(ctx.soulkeyStudioRecoveryRegister_(prior).reason,"registered");
+const before=Date.now();
+ctx.soulkeyStudioRecoveryTick_();
+const pending=ctx.soulkeyStudioRecoveryRead_("P266-L04","th");
+assert.equal(pending.state,"pending");
+assert.equal(pending.phase,"qa");
+assert(pending.due_ms>=before+6*3600000);
+assert.equal(ctx.soulkeyStudioRecoveryTick_(),null);
 const endpoints=[],modelAnswers=[503,200];
 const modelCtx=vm.createContext({
  SK_NEXT_QA_MODEL:"gemma-test",
