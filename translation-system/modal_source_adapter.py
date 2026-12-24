@@ -59,9 +59,21 @@ def cpu_verified(wav,task_id,ident,kind,linked,glossary):
     stream,_=model.transcribe(audio,language="zh",beam_size=3,condition_on_previous_text=False,
                               initial_prompt=prompt,vad_filter=True)
     raw=[{"start":float(x.start),"end":float(x.end),"text":x.text.strip()} for x in stream if x.text.strip()]
-    rows,q=prepare_asr_segments(raw,duration,proof)
+    profile="github_cpu_int8"
+    try:
+        rows,q=prepare_asr_segments(raw,duration,proof)
+    except RuntimeError as exc:
+        if str(exc)!="transcript_coverage_or_repetition_failed":
+            raise
+        from gap_repair import repair_cpu
+        rows,_=prepare_asr_segments(raw,duration,proof,diagnostic_only=True)
+        rows,q=repair_cpu(rows,duration,proof,task_id,digest,REV,audio,model,prompt)
+        profile="github_cpu_int8_gap-v1"
+        q["qa"]={"version":"asr-cpu-gap-v1","speech_coverage":q["speech_coverage"],
+                 "speech_coverage_with_tolerance":q["speech_coverage_with_tolerance"],
+                 "approval":"structural_and_vad_checks_only"}
     q.update(source_sha256=digest,model_revision=REV,source_type=kind,video_id=ident,
-             asr_profile="github_cpu_int8",vad_proof=proof)
+             asr_profile=profile,vad_proof=proof)
     if linked:
         from drive_source_registry import link_fingerprint
         q["drive_file_fingerprint"]=link_fingerprint(linked)

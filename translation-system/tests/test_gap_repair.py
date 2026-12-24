@@ -1,7 +1,7 @@
 import sys, unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from gap_repair import plan_windows, merge_receipt
+from gap_repair import plan_windows, merge_receipt, repair_cpu
 from speech_coverage import METHOD
 TASK="P266-L03"
 DIGEST="a"*64
@@ -27,6 +27,29 @@ class GapRepair(unittest.TestCase):
         self.assertEqual([r["text"] for r in rows if r["start"]!=60],[r["text"] for r in self.rows])
         self.assertEqual([r["id"] for r in rows],list(range(5)))
         self.assertEqual(self.w,[[60*16000,70*16000]])
+    def test_cpu_gap_only(self):
+        from types import SimpleNamespace
+        class FakeAudio:
+            def __len__(self):return 120*16000
+            def __getitem__(self,x):
+                assert x.start==60*16000 and x.stop==70*16000
+                return "actual_slice"
+        class FakeModel:
+            def transcribe(self,a,**kw):
+                assert a=="actual_slice" and not kw["vad_filter"]
+                return iter([SimpleNamespace(start=0,end=10,text="Complete actual spoken content")]),None
+        rows,q=repair_cpu(self.rows,120,self.e,TASK,DIGEST,REV,FakeAudio(),FakeModel(),"prompt")
+        self.assertEqual(len(rows),5)
+        self.assertEqual(q["max_uncovered_speech_seconds"],0)
+        self.assertEqual(q["gap_repair"]["added_segments"],1)
+    def test_cpu_budget_150_seconds_explicit(self):
+        duration=1600
+        missing=[(480,510),(990,1020),(1350,1380),(1500,1530)]
+        bounds=[(0,480),(510,990),(1020,1350),(1380,1500),(1530,1600)]
+        rows=[{"start":a,"end":b,"text":"word"} for a,b in bounds]
+        e={**self.e,"sample_count":duration*16000,"intervals":[[0,duration*16000]]}
+        with self.assertRaisesRegex(RuntimeError,"not_bounded"):plan_windows(rows,duration,e)
+        self.assertEqual(len(plan_windows(rows,duration,e,max_total_seconds=150)),4)
     def test_wrong_identity(self):
         self.receipt["source_sha256"]="b"*64
         with self.assertRaisesRegex(RuntimeError,"identity_mismatch"):self.merge()
