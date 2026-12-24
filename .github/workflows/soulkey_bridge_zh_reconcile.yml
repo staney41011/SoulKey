@@ -1,0 +1,42 @@
+name: SoulKey Bridge health and pending Chinese recovery
+on:
+  schedule:
+    - cron: '7,27,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: Optional registered current-period pending lesson
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-bridge-zh-reconcile
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      BRIDGE_URL: https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec
+      AUDIO_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+      TASK_ID: ${{ inputs.task_id || '' }}
+    steps:
+      - name: Confirm anonymous Bridge access and resume pending Chinese only
+        shell: bash
+        run: |
+          set -euo pipefail
+          HEALTH="$RUNNER_TEMP/soulkey-health.json"
+          CODE="$(curl -sSL --max-time 25 -o "$HEALTH" -w '%{http_code}' "$BRIDGE_URL?action=bridge_preflight" || true)"
+          if [[ "$CODE" != 200 ]] || ! python -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); assert d.get("ok") is True and d.get("message")=="bridge-ready"' "$HEALTH" 2>/dev/null; then
+            echo "::error title=SoulKey Bridge authorization unavailable::HTTP $CODE or non-ready response. No jobs dispatched. Restore original Web App authorization; the next healthy run resumes pending Chinese."
+            exit 1
+          fi
+          if [[ -z "$AUDIO_KEY" ]]; then
+            echo "::error::Existing reconciliation key is missing"
+            exit 1
+          fi
+          RESULT="$RUNNER_TEMP/soulkey-zh-reconcile.json"
+          curl -fsSL --max-time 300 -o "$RESULT" --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=zh_pending" --data-urlencode "native_sheets_task=$TASK_ID" "$BRIDGE_URL"
+          python -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); r=d.get("result") or {}; print(json.dumps({"ok":d.get("ok"),"reason":d.get("reason"),"started":r.get("started"),"pending":r.get("pending"),"duplicate":r.get("duplicate")})); sys.exit(0 if d.get("ok") else 1)' "$RESULT"

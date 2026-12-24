@@ -85,6 +85,28 @@ assert.equal(response.started,0);
 assert.equal(response.duplicate,1);
 assert.ok(!markers.has(prefix+"P263-L01"));
 assert.equal(jobs.length,3);
+// Signed focused route: reject old period, safely retry pending current lesson.
+save("P263-L02","https://youtu.be/retry-lesson");
+ctx.readLatestStatuses_=()=>{throw Error("unavailable");};
+response=ctx.soulkeyPendingChineseRequest_("P263-L02");
+assert.equal(response.ok,false);
+assert.equal(response.reason,"status_unavailable");
+assert.ok(markers.has(prefix+"P263-L02"));
+assert.equal(jobs.length,3);
+assert.equal(ctx.soulkeyPendingChineseRequest_("P262-L04").reason,"not_current_period");
+ctx.readLatestStatuses_=()=>({});
+repoTasks[1].zh_review="done";
+response=ctx.soulkeyPendingChineseRequest_("P263-L02");
+assert.equal(response.duplicate,1);
+assert.equal(jobs.length,3);
+assert.ok(!markers.has(prefix+"P263-L02"));
+repoTasks[1].zh_review="";
+assert.equal(ctx.soulkeyPendingChineseRequest_("P263-L02").reason,"pending_marker_missing");
+save("P263-L02","https://youtu.be/retry-lesson");
+response=ctx.soulkeyPendingChineseRequest_("P263-L02");
+assert.equal(response.reason,"dispatch_accepted");
+assert.equal(jobs.length,4);
+assert.ok(!markers.has(prefix+"P263-L02"));
 // Integration contract: only newly created lessons dispatch; retry via existing webhook.
 assert(source.includes("saved.filter(function(x){return x.created;})"));
 assert(source.includes("autoZh=soulkeyAutoStartChineseReconcile_("));

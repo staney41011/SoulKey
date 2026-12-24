@@ -140,6 +140,11 @@ function doPost(e) {
         return json_(soulkeyRepairP265L04_(mode==="apply"));
       }
       if(nativeSheetsAction){
+        if(nativeSheetsAction==="zh_pending"){
+          const task=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
+          const result=soulkeyPendingChineseRequest_(task);
+          return json_({ok:result.ok,stage:"native_sheets",mode:"zh_pending",reason:result.reason||"",result:result});
+        }
         if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe","zh_audio_recovery","zh_audio_recovery_status","zh_audio_recovery_retire_unstarted"].indexOf(nativeSheetsAction)<0)
           return json_({ok:false,stage:"native_sheets",reason:"invalid_action"});
         if(nativeSheetsAction==="zh_audio_recovery"||nativeSheetsAction==="zh_audio_recovery_status"||nativeSheetsAction==="zh_audio_recovery_retire_unstarted"){
@@ -3937,6 +3942,7 @@ function soulkeyAutoStartChineseReconcile_(taskIds) {
   let statuses={};
   try{statuses=readLatestStatuses_(ids);}catch(e){
     Logger.log("[AUTO-ZH] status read deferred: "+String(e).slice(0,120));
+    return {ok:false,started:0,pending:ids.length,reason:"status_unavailable",results:[]};
   }
   const results=[];
   let started=0,duplicate=0;
@@ -3952,6 +3958,12 @@ function soulkeyAutoStartChineseReconcile_(taskIds) {
       // The task moved or the video source changed while dispatch was pending.
       props.deleteProperty(key);
       results.push({task_id:id,reason:"task_or_source_changed"});
+      return;
+    }
+    if(task.asr||task.zh_review||task.en){
+      props.deleteProperty(key);
+      results.push({task_id:id,duplicate:true,reason:"existing_work_protected"});
+      duplicate++;
       return;
     }
     const stage=(((statuses[id]||{}).stages||{}).zh||{}).status;
@@ -3997,6 +4009,22 @@ function soulkeyAutoStartChineseReconcile_(taskIds) {
   }).length;
   return {ok:pending===0,started:started,duplicate:duplicate,
     pending:pending,results:results};
+}
+
+// Signed, Chinese-only recovery; never dispatch other production stages.
+function soulkeyPendingChineseRequest_(taskId){
+  const id=String(taskId||"").trim();
+  if(!id)return soulkeyAutoStartChineseReconcile_();
+  const rows=readTasks_();
+  const active=soulkeyNextActivePeriod_(rows);
+  if(!rows.some(function(t){return t.id===id&&Number(t.period)===active;}))
+    return {ok:false,reason:"not_current_period",started:0,pending:0};
+  const props=PropertiesService.getScriptProperties();
+  if(!props.getProperty("SOULKEY_AUTO_ZH_PENDING_V1_"+id))
+    return {ok:false,reason:"pending_marker_missing",started:0,pending:0};
+  const result=soulkeyAutoStartChineseReconcile_([id]);
+  result.reason=result.reason||(result.pending?"dispatch_pending":result.started?"dispatch_accepted":result.duplicate?"already_started":"no_dispatch");
+  return result;
 }
 
 function upsertTasks_(items) {
