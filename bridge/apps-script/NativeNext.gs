@@ -1053,14 +1053,16 @@ function skAutoChineseSource_(t,raw,report){
 }
 function skAutoEnglishProtected_(f){
   return ["en.final.json","en.review.draft.json","en.review.edits.json","en.json",
-    "zh-TW.vernacular.final.json"].some(function(name){return !!cachedFileId_(f.translation,name);});
+    "zh-TW.vernacular.final.json"].some(function(name){return !!cachedFileId_(f.translation,name);}) ||
+    !!(f.source && cachedFileId_(f.source,"youtube.en.json"));
 }
 function skAutoEnglishLane_(t,props){
   const key="SOULKEY_EN_AUTO_"+t.id;
   let prev={};try{prev=JSON.parse(props.getProperty(key)||"{}")||{};}catch(_){}
   if(Number(prev.after||0)>Date.now())return null;
   const f=lessonFolders_(t.id);
-  if(skAutoEnglishProtected_(f)||soulkeyHasActiveEnglish_(t.id))return null;
+  if(skAutoEnglishProtected_(f)||soulkeyHasActiveEnglish_(t.id,t.english_source!=="zh_translate"))return null;
+  if(t.english_source!=="zh_translate"&&cachedFileId_(f.translation,"en.translation_checkpoint.json"))return null;
   let zh=readJsonFile_(f.transcript,"zh-TW.final.json");
   if(!zh){
     if(t.zh_review||props.getProperty("SOULKEY_ZH_EDIT_STARTED_"+t.id)||
@@ -1099,7 +1101,7 @@ function skAutoEnglishTick_(focus){
   if(props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes"||
      Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))<267)return null;
   const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
-  if(!token||!props.getProperty("GEMINI_API_KEY"))return null;
+  if(!token)return null;
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(1000))return null;
   let job=null,problem=null;
@@ -1113,6 +1115,7 @@ function skAutoEnglishTick_(focus){
     for(const t of pending){
       if(rows.filter(function(x){return x.id===t.id;}).length!==1)continue;
       try{
+        if(t.english_source==="zh_translate"&&!props.getProperty("GEMINI_API_KEY"))continue;
         const lane=skAutoEnglishLane_(t,props);
         if(!lane)continue;
         if(!lane.sha){problem=lane;continue;}

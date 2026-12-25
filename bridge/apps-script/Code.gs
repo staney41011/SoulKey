@@ -17,14 +17,15 @@ const LANGUAGE_SHEET_NAME = "語言設定";
 const LANGUAGE_PLAN_SHEET_NAME = "語言任務設定";
 
 const TASK_BASE_COLUMNS = 20;
-const TASK_TOTAL_COLUMNS = 26;
+const TASK_TOTAL_COLUMNS = 27;
 const TASK_COL = {
   course_uid: 20,
   schedule_status: 21,
   original_period: 22,
   original_lesson: 23,
   rescheduled_at: 24,
-  schedule_note: 25
+  schedule_note: 25,
+  english_source: 26
 };
 
 const MACHINE_STAGES = [
@@ -93,7 +94,7 @@ function doGet(e) {
     audio_delivery_policy: "bounded-exact-batch-v2",
     status_sheet: STATUS_SHEET_NAME,
     web_job_workflow: WORKFLOW_WEB_JOB,
-    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true
+    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true
   });
 }
 
@@ -490,7 +491,7 @@ function doPost(e) {
         if(!dispatch.duplicate){
           appendExecutionStatus_(sheetEnTask,"en","queued",
             String(dispatch.workflow_run_id||dispatch.nonce.slice(0,12)),0,
-            "中文人工 Final -> Gemma4 英文翻譯（缺段 ID 自動修復、Drive 續跑）",
+            dispatch.english_source==="youtube_cc"?"正在擷取 YouTube 英文 CC":"正在使用中文定稿翻譯英文",
             "","","","","","");
         }
         return json_({ok:true,stage:"en",task_id:sheetEnTask,
@@ -813,7 +814,7 @@ function doPost(e) {
       }
 
       const dispatch = dispatchWorkflowIdempotently_(
-        githubToken, taskId, stage, lang, langs
+        githubToken, taskId, stage, lang, langs, "", "", stage==="en"?e.parameter:null
       );
       if (dispatch.duplicate) {
         return postMessage_({
@@ -840,7 +841,8 @@ function doPost(e) {
         "queued",
         String(dispatch.workflow_run_id || dispatch.nonce.slice(0, 12)),
         0,
-        "已送出 GitHub Actions，等待 Worker",
+        dispatch.english_source==="youtube_cc" ? "正在擷取 YouTube 英文 CC" :
+          dispatch.english_source==="zh_translate" ? "正在使用中文定稿翻譯英文" : "已送出 GitHub Actions，等待 Worker",
         "",
         "",
         "",
@@ -856,6 +858,7 @@ function doPost(e) {
         task_id: taskId,
         stage: stage,
         workflow_run_id: dispatch.workflow_run_id || null,
+        english_source: dispatch.english_source || "",
         html_url: dispatch.html_url || null,
         message: "已送出 Kaggle Web Job"
       });
@@ -1051,7 +1054,7 @@ function doPost(e) {
         sheet: STATUS_SHEET_NAME,
         rows: Math.max(0, sheet.getLastRow() - 1),
         youtube_cookies_configured: !!props.getProperty("YOUTUBE_COOKIES_B64"),
-        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true,
+        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true,
         server_time: new Date().toISOString()
       });
     }
@@ -1159,7 +1162,7 @@ function bridgeRequest(request) {
         sheet: STATUS_SHEET_NAME,
         rows: Math.max(0, sheet.getLastRow() - 1),
         youtube_cookies_configured: !!props.getProperty("YOUTUBE_COOKIES_B64"),
-        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true,
+        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true,
         server_time: new Date().toISOString()
       };
     }
@@ -1232,7 +1235,7 @@ function bridgeRequest(request) {
       return {
         source: "soulkey-bridge",
         type: "tasks_result",
-        ok: true,
+        ok: true, english_source_choice: true,
         tasks: readTasks_(),
         server_time: new Date().toISOString()
       };
@@ -1480,11 +1483,12 @@ function workerRuntime_(nonce) {
     ok: true,
     task_id: job.task_id,
     stage: job.stage,
+    english_source: job.stage==="en" ? (job.lang==="cc-refresh"?"youtube_cc":"zh_translate") : "",
     google_access_token: ScriptApp.getOAuthToken(),
     gemini_api_key: String(props.getProperty("GEMINI_API_KEY") || ""),
     nvidia_api_key: String(props.getProperty("NVIDIA_API_KEY") || ""),
     youtube_cookies_b64: String(props.getProperty("YOUTUBE_COOKIES_B64") || ""),
-    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true,
+    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true,
     expires_at: job.expires_at
   };
 }
@@ -1901,6 +1905,11 @@ function workerReport_(nonce, status, message) {
     };
   }
 
+  if(job.stage==="en" && job.lang==="cc-refresh"){
+    if(normalized==="error")message="未取得可用的 YouTube 英文 CC。已停止，未使用中文翻譯。請到英文校稿重試或確認切換來源。";
+    if(normalized==="needs_review")message="已取得 YouTube 英文 CC，請進行英文校稿。";
+    if(normalized==="running")message="正在擷取 YouTube 英文 CC。";
+  }
   appendExecutionStatus_(
     job.task_id,
     job.stage,
@@ -3243,6 +3252,13 @@ function workerEnglishCacheSeed_(nonce, taskId) {
   return seedEnglishReviewCache_(normalized);
 }
 
+function skEnglishReviewMode_(id){
+  const rows=readTasks_().filter(row=>row.id===id);
+  if(rows.length!==1 || !["","youtube_cc","zh_translate"].includes(rows[0].english_source||""))
+    throw new Error("無法核對本堂英文來源，請重新同步。");
+  return rows[0].english_source||"";
+}
+
 function seedEnglishReviewCache_(taskId) {
   const normalizedTaskId = String(taskId || "").trim();
   if (!/^P\d+-L\d+$/i.test(normalizedTaskId)) {
@@ -3256,10 +3272,10 @@ function seedEnglishReviewCache_(taskId) {
     return {ok:false,error:"review_files_missing",message:"找不到中文人工定稿"};
   }
   if (!englishFinal && !englishDraft) {
-    // The Chinese Final button automatically makes an English/Chinese 1:1
-    // review cache, using YouTube CC first or Gemini English as fallback.
-    const cc=readJsonFile_(folders.source,"youtube.en.json");
-    const ai=readJsonFile_(folders.translation,"en.json");
+    // Only an untagged legacy lesson can use legacy source detection.
+    const sourceMode=skEnglishReviewMode_(normalizedTaskId);
+    const cc=sourceMode==="zh_translate"?null:readJsonFile_(folders.source,"youtube.en.json");
+    const ai=sourceMode==="youtube_cc"?null:readJsonFile_(folders.translation,"en.json");
     const source=(cc && Array.isArray(cc.segments) && cc.segments.length) ? cc
       : (ai && Array.isArray(ai.segments) && ai.segments.length ? ai : null);
     if(!source) return {
@@ -3654,7 +3670,61 @@ function resumeP259VerifiedWork_() {
   return receipt;
 }
 
-function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, bridgeUrl, autoEnglishSha) {
+// Called with the dispatch lock held. No browser parameter, old script or retry
+// may silently change the source chosen at registration.
+function skEnglishRoute_(taskId, lang, request, automatic) {
+  const matches=readTasks_().filter(t=>t.id===taskId);
+  const fail=message=>({ok:false,error:"english_source_conflict",message:message});
+  if(matches.length!==1||!matches[0].course_uid)return fail("課程資料不完整，請重新同步。");
+  const task=matches[0], stored=task.english_source||"";
+  const selected=stored||"youtube_cc";
+  const asked=request && request.english_source || "";
+  const mode=asked || selected;
+  const valid=x=>x==="youtube_cc"||x==="zh_translate";
+  if(!valid(mode)||!valid(selected))return fail("英文來源無法辨識，請檢查課程設定。");
+  if(asked && (request.course_uid!==task.course_uid || request.expected_url!==task.url ||
+       (request.expected_english_source||"")!==stored || (lang==="cc-refresh")!==(mode==="youtube_cc")))
+    return fail("課程或來源已更新，請重新讀取後再選擇。");
+  if(request && !asked && lang!=="cc-refresh" && mode==="youtube_cc")
+    return fail("請重新整理工作台，確認英文來源後再操作。");
+  if(!asked && lang==="cc-refresh" && mode!=="youtube_cc")
+    return fail("目前選用中文定稿翻譯英文，請在英文校稿頁確認是否切換。");
+  if(mode!==selected && (!asked||request.confirm_source_change!=="yes"))
+    return fail("請先確認是否變更英文來源。");
+  // A newly submitted job may not have reported a status yet.
+  const props=PropertiesService.getScriptProperties();
+  for(const tag of ["","cc-refresh"]){
+    const raw=props.getProperty(dispatchLeaseKey_(taskId,"en",tag,""));
+    if(raw && getRuntimeJob_(JSON.parse(raw).nonce))
+      return fail("本堂英文工作已送出，請等待完成後再操作。");
+  }
+  const f=lessonFolders_(taskId);
+  if(!readJsonFile_(f.transcript,"zh-TW.final.json"))
+    return fail("請先完成中文定稿。");
+  if(soulkeyHasActiveEnglish_(taskId,automatic && mode==="youtube_cc"))
+    return fail("已有工作在執行，或上次擷取未完成。請更新狀態後再操作。");
+  const hasCc=!!cachedFileId_(f.source,"youtube.en.json");
+  if(task.en==="完成"||["en.final.json","en.review.draft.json","en.review.edits.json","en.json"].some(
+       name=>!!cachedFileId_(f.translation,name)) ||
+     (hasCc && (automatic||mode!=="youtube_cc")) ||
+     (mode==="youtube_cc" && cachedFileId_(f.translation,"en.translation_checkpoint.json")))
+    return fail("已有英文稿或校稿進度，已保留原稿並停止派工。");
+  if(mode!==selected){
+    const sheet=getSheetByName_(TASK_SHEET_NAME);
+    const row=taskInfo_(taskId).row;
+    const fresh=sheet.getRange(row,1,1,TASK_TOTAL_COLUMNS).getDisplayValues()[0];
+    if(fresh[0]!==taskId || fresh[TASK_COL.course_uid]!==task.course_uid ||
+       fresh[4]!==task.url || (fresh[TASK_COL.english_source]||"")!==stored)
+      return fail("課程已異動，請重新載入。");
+    const cell=sheet.getRange(row,TASK_COL.english_source+1);
+    cell.setValue(mode);
+    SpreadsheetApp.flush();
+    if(cell.getValue()!==mode)return fail("英文來源尚未確認儲存，請重新讀取。");
+  }
+  return {ok:true,source:mode,lang:mode==="youtube_cc"?"cc-refresh":""};
+}
+
+function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, bridgeUrl, autoEnglishSha, sourceRequest) {
   const lock = LockService.getScriptLock();
   try{lock.waitLock(30000);}catch(e){
     return {ok:false,error:"dispatch_busy",message:"中央控制中心正在處理其他任務，這次尚未派工。請先更新中央狀態再重試。"};
@@ -3668,6 +3738,19 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
         !zh||soulkeyNextSha_(JSON.stringify(zh.segments))!==autoEnglishSha||
         skAutoEnglishProtected_(f)||soulkeyHasActiveEnglish_(taskId))
         return {ok:false,error:"english_source_or_status_changed"};
+    }
+    let englishSource="";
+    if(stage==="en"){
+      const route=skEnglishRoute_(taskId,lang,sourceRequest,!!autoEnglishSha);
+      if(!route.ok)return route;
+      englishSource=route.source;
+      lang=route.lang;
+      langs="";
+    }
+    if(stage==="batch"){
+      const ids=[taskId].concat(String(langs||"").split(",").map(v=>v.trim()));
+      if(readTasks_().some(t=>ids.includes(t.id)&&t.english_source))
+        return {ok:false,error:"explicit_source_required",message:"請從課程的英文校稿頁操作，批次流程不支援英文來源選擇。"};
     }
     const key = dispatchLeaseKey_(taskId, stage, lang, langs);
     const prior = properties.getProperty(key);
@@ -3694,6 +3777,11 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
     );
     if (!dispatch.ok) {
       properties.deleteProperty("JOB_" + nonce);
+      if(englishSource==="youtube_cc"){
+        dispatch.message="無法送出英文 CC 擷取，已暫停。請到英文校稿重試或選擇來源。";
+        appendExecutionStatus_(taskId,"en","error","cc-dispatch-"+Date.now(),"",
+          dispatch.message,"",nowText_(),"cc_dispatch_failed",dispatch.message,"","");
+      }
       return dispatch;
     }
     const expiresAtMs = Date.now() + (stage==="zh"?RUNTIME_TTL_MS:DISPATCH_DEDUP_TTL_MS);
@@ -3703,6 +3791,7 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
       expires_at: new Date(expiresAtMs).toISOString()
     }));
     dispatch.nonce = nonce;
+    dispatch.english_source=englishSource;
     return dispatch;
   } finally {
     lock.releaseLock();
@@ -3787,15 +3876,17 @@ function getSheetByName_(name) {
 function ensureTaskIdentitySchema_() {
   const sheet = getSheetByName_(TASK_SHEET_NAME);
   const schemaCache = CacheService.getScriptCache();
-  if (schemaCache.get("task-identity-schema-v2") === "ok") return sheet;
+  if (schemaCache.get("task-identity-schema-v3") === "ok") return sheet;
 
   const maxColumns = sheet.getMaxColumns();
   if (maxColumns < TASK_TOTAL_COLUMNS) {
     sheet.insertColumnsAfter(maxColumns, TASK_TOTAL_COLUMNS - maxColumns);
   }
 
+  const sourceHeader = sheet.getRange(1, TASK_COL.english_source + 1).getValue();
+  if (sourceHeader && sourceHeader !== "英文來源") throw new Error("英文來源欄位已被使用，已停止寫入");
   const headers = [
-    "課程UID", "排程狀態", "原始期數", "原始堂次", "上次調課時間", "調課紀錄"
+    "課程UID", "排程狀態", "原始期數", "原始堂次", "上次調課時間", "調課紀錄", "英文來源"
   ];
   sheet.getRange(1, 21, 1, headers.length).setValues([headers]);
 
@@ -3843,7 +3934,7 @@ function ensureTaskIdentitySchema_() {
   updates.forEach(function(item) {
     sheet.getRange(item.row, 1, 1, TASK_TOTAL_COLUMNS).setValues([item.values]);
   });
-  schemaCache.put("task-identity-schema-v2", "ok", 21600);
+  schemaCache.put("task-identity-schema-v3", "ok", 21600);
   return sheet;
 }
 
@@ -3885,6 +3976,7 @@ function readTasks_() {
       original_lesson: String(row[TASK_COL.original_lesson] || "").trim(),
       rescheduled_at: String(row[TASK_COL.rescheduled_at] || "").trim(),
       schedule_note: String(row[TASK_COL.schedule_note] || "").trim(),
+      english_source: String(row[TASK_COL.english_source] || "").trim(),
       period: Number(String(row[1] || "").replace(/[^0-9]/g, "")) || null,
       lesson: String(row[2] || "").trim(),
       title: String(row[3] || "").trim(),
@@ -4032,6 +4124,11 @@ function upsertTasks_(items) {
     throw new Error("tasks_json 必須至少包含一個任務");
   }
 
+  items.slice(0,20).forEach(function(item){
+    if (item.english_source !== undefined &&
+        !["youtube_cc","zh_translate"].includes(item.english_source))
+      throw new Error("請選擇 YouTube 英文 CC 或中文定稿翻譯英文");
+  });
   // Two Studio tabs may save concurrently. Reserve UIDs under one lock.
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -4101,6 +4198,11 @@ function upsertTasks_(items) {
       ? sheet.getRange(existingRow, 1, 1, TASK_TOTAL_COLUMNS).getValues()[0]
       : new Array(TASK_TOTAL_COLUMNS).fill("");
 
+    // The course owns the choice. Never reset it when updating a URL or moving a lesson.
+    if (!existingRow) row[TASK_COL.english_source] = item.english_source || "youtube_cc";
+    else if (item.english_source && item.english_source !== row[TASK_COL.english_source])
+      throw new Error("此堂課已建立，請重新讀取後再確認英文來源。");
+
     const previousUrl = String(row[4] || "").trim();
     const sourceChanged = !!(
       existingRow && previousUrl && previousUrl !== url
@@ -4166,6 +4268,7 @@ function upsertTasks_(items) {
       period: period,
       lesson: lesson,
       url: url,
+      english_source: row[TASK_COL.english_source] || "",
       created: !existingRow
     });
     });
@@ -6616,8 +6719,8 @@ function loadReview_(taskId, kind, chunkIndex) {
     const original = readJsonFile_(folders.transcript, "zh-TW.final.json");
     const englishFinal = readJsonFile_(folders.translation, "en.final.json");
     const englishDraft = readJsonFile_(folders.translation, "en.review.draft.json");
-    const english = readJsonFile_(folders.translation, "en.json");
-    const youtubeCc = readJsonFile_(folders.source, "youtube.en.json");
+    let english = readJsonFile_(folders.translation, "en.json");
+    let youtubeCc = readJsonFile_(folders.source, "youtube.en.json");
 
     if (!original) {
       return {
@@ -6715,6 +6818,11 @@ function loadReview_(taskId, kind, chunkIndex) {
       };
     }
 
+    if (english || youtubeCc) {
+      const sourceMode=skEnglishReviewMode_(taskId);
+      if(sourceMode==="youtube_cc")english=null;
+      if(sourceMode==="zh_translate")youtubeCc=null;
+    }
     let englishSegments = [];
 
     if (english && Array.isArray(english.segments) && english.segments.length) {
@@ -6756,7 +6864,7 @@ function loadReview_(taskId, kind, chunkIndex) {
         error: "english_source_not_generated",
         chinese_final_ready:true,
         can_generate_english:true,
-        message: "找不到英文 Final、英文草稿、AI 稿或可對齊的 YouTube English CC"
+        message: "指定的英文來源尚未就緒，請確認來源後重試。"
       };
     }
 
@@ -7759,9 +7867,10 @@ function soulkeyArchiveCanonical_(folder,names,archive){
   });
   return moved.length;
 }
-function soulkeyHasActiveEnglish_(taskId){
+function soulkeyHasActiveEnglish_(taskId,pauseAfterCcError){
   const latest=readLatestStatuses_([taskId]);
   const stages=(latest[taskId]||{}).stages||{};
+  if(pauseAfterCcError && stages.en && stages.en.status==="error")return true;
   return ["en","en-review","multi","tts","sheet_qa","pilot_tts"].some(function(k){
     return stages[k]&&["queued","running"].indexOf(stages[k].status)>=0;
   });

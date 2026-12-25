@@ -123,6 +123,43 @@ def fetch_native_english(url,duration,api_key=None,open_request=None):
         "lang":"en","text":"false","mode":"native"},api_key,open_request)
     return normalize_response(payload,vid,duration)
 
+def fetch_youtube_english(url, duration, *, client=None):
+    """Use a listed English track only. Never request YouTube translation."""
+    vid = canonical_video_id(url)
+    if not 60 <= _number(duration) <= 14400:
+        raise NativeCCError("verified_duration_required")
+    try:
+        if client is None:
+            from youtube_transcript_api import YouTubeTranscriptApi
+            client = YouTubeTranscriptApi()
+        tracks = [t for t in client.list(vid) if _english(t.language_code)]
+        tracks.sort(key=lambda t: (t.is_generated, t.language_code.lower() != "en"))
+        for track in tracks:
+            if track.video_id != vid:
+                raise NativeCCError("caption_video_identity_mismatch")
+            data = track.fetch()
+            if data.video_id != vid or data.language_code != track.language_code:
+                raise NativeCCError("caption_track_identity_mismatch")
+            rows = [{"start": round(_number(c.start), 3),
+                     "end": round(c.start + _number(c.duration), 3),
+                     "text": c.text.strip()} for c in data if c.text.strip()]
+            qa = validate_rows(rows, duration)
+            return {"source": "youtube_auto_generated" if track.is_generated else "youtube_manual",
+                    "model": "youtube-native-caption", "language": "en",
+                    "youtube_language": track.language_code, "video_id": vid,
+                    "duration": duration, "segment_count": len(rows), "segments": rows,
+                    "mode": "native", "qa": qa}
+    except NativeCCError:
+        raise
+    except Exception:
+        # Network or availability problems can use the same registered video
+        # via the existing native-only provider. Never log signed caption URLs.
+        pass
+    if os.getenv("SOULKEY_SUPADATA_ENABLED", "false").lower() == "true":
+        return fetch_native_english(url, duration)
+    raise NativeCCError("english_caption_unavailable")
+
+
 def fetch_video_duration(url,api_key=None,open_request=None):
     vid=canonical_video_id(url)
     payload=_get_json("https://api.supadata.ai/v1/metadata",{

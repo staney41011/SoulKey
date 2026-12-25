@@ -224,10 +224,18 @@
                 <input id="period" type="number" min="1" value="253" required>
               </label>
 
-              <p class="muted block-copy">每次至少填 1 堂即可；同一期可分多次建立，也可以回來更新已建立課程的網址。</p><div class="lesson-url-grid">
+              <p class="muted block-copy">每堂課可分別選擇英文來源。預設抓取 YouTube 英文 CC，無法取得時會暫停並提示，不會自動改用中文翻譯。</p><div class="lesson-url-grid">
                 <div class="lesson-url-row">
                   <div class="lesson-number"><b>第1堂</b><span id="task-code-1">P253-L01</span></div>
                   <label>YouTube 網址<input id="youtube-url-1" type="url" placeholder="https://youtu.be/..."></label>
+                  <label style="grid-column:1/-1">第 1 堂英文來源
+                    <select id="english-source-1" aria-describedby="english-source-hint-1" autocomplete="off">
+                      <option value="youtube_cc" selected>YouTube 英文 CC（優先）</option>
+                      <option value="zh_translate">中文定稿翻譯英文</option>
+                      <option value="" hidden disabled>既有課程（保留原稿）</option>
+                    </select>
+                    <span class="muted" role="status" id="english-source-hint-1">抓不到英文 CC 時會提示，等你選擇下一步。</span>
+                  </label>
                   <div class="cc-source-field" style="grid-column:1/-1;display:grid;gap:6px">
                     <label>CC 字幕來源網址（選填）<input id="cc-source-url-1" type="url" placeholder="https://youtu.be/..." disabled autocomplete="off"></label>
                     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -246,6 +254,14 @@
                 <div class="lesson-url-row">
                   <div class="lesson-number"><b>第2堂</b><span id="task-code-2">P253-L02</span></div>
                   <label>YouTube 網址<input id="youtube-url-2" type="url" placeholder="https://youtu.be/..."></label>
+                  <label style="grid-column:1/-1">第 2 堂英文來源
+                    <select id="english-source-2" aria-describedby="english-source-hint-2" autocomplete="off">
+                      <option value="youtube_cc" selected>YouTube 英文 CC（優先）</option>
+                      <option value="zh_translate">中文定稿翻譯英文</option>
+                      <option value="" hidden disabled>既有課程（保留原稿）</option>
+                    </select>
+                    <span class="muted" role="status" id="english-source-hint-2">抓不到英文 CC 時會提示，等你選擇下一步。</span>
+                  </label>
                   <div class="cc-source-field" style="grid-column:1/-1;display:grid;gap:6px">
                     <label>CC 字幕來源網址（選填）<input id="cc-source-url-2" type="url" placeholder="https://youtu.be/..." disabled autocomplete="off"></label>
                     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -264,6 +280,14 @@
                 <div class="lesson-url-row">
                   <div class="lesson-number"><b>第3堂</b><span id="task-code-3">P253-L03</span></div>
                   <label>YouTube 網址<input id="youtube-url-3" type="url" placeholder="https://youtu.be/..."></label>
+                  <label style="grid-column:1/-1">第 3 堂英文來源
+                    <select id="english-source-3" aria-describedby="english-source-hint-3" autocomplete="off">
+                      <option value="youtube_cc" selected>YouTube 英文 CC（優先）</option>
+                      <option value="zh_translate">中文定稿翻譯英文</option>
+                      <option value="" hidden disabled>既有課程（保留原稿）</option>
+                    </select>
+                    <span class="muted" role="status" id="english-source-hint-3">抓不到英文 CC 時會提示，等你選擇下一步。</span>
+                  </label>
                   <div class="cc-source-field" style="grid-column:1/-1;display:grid;gap:6px">
                     <label>CC 字幕來源網址（選填）<input id="cc-source-url-3" type="url" placeholder="https://youtu.be/..." disabled autocomplete="off"></label>
                     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -282,6 +306,14 @@
                 <div class="lesson-url-row">
                   <div class="lesson-number"><b>第4堂</b><span id="task-code-4">P253-L04</span></div>
                   <label>YouTube 網址<input id="youtube-url-4" type="url" placeholder="https://youtu.be/..."></label>
+                  <label style="grid-column:1/-1">第 4 堂英文來源
+                    <select id="english-source-4" aria-describedby="english-source-hint-4" autocomplete="off">
+                      <option value="youtube_cc" selected>YouTube 英文 CC（優先）</option>
+                      <option value="zh_translate">中文定稿翻譯英文</option>
+                      <option value="" hidden disabled>既有課程（保留原稿）</option>
+                    </select>
+                    <span class="muted" role="status" id="english-source-hint-4">抓不到英文 CC 時會提示，等你選擇下一步。</span>
+                  </label>
                   <div class="cc-source-field" style="grid-column:1/-1;display:grid;gap:6px">
                     <label>CC 字幕來源網址（選填）<input id="cc-source-url-4" type="url" placeholder="https://youtu.be/..." disabled autocomplete="off"></label>
                     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -543,7 +575,7 @@
             <p class="eyebrow">EN REVIEW</p>
             <h3>英文定稿</h3>
             <div class="review-task-context" id="en-review-task-context">尚未選擇課程任務</div>
-            <p class="muted">逐段對照中文 Final 與YouTube English CC。按「確認並學習」才會儲存專有名詞。送出英文定稿不會改動詞庫。</p>
+            <p class="muted">逐段對照中文定稿與英文稿。按「確認並學習」才會儲存專有名詞。送出英文定稿不會改動詞庫。</p>
           </div>
           <div class="toolbar-actions">
             <span class="muted" id="en-review-share-state"></span>
@@ -943,8 +975,8 @@
   <script src="./config.js?v=20260922-34"></script>
   <script src="./tts-share-message.js?v=20261219-p266-draft-share"></script>
   <script src="./language-delivery.js?v=20261020-review-preview-v2"></script>
-  <script src="./native-pipeline.js?v=20261219-modal-c-best"></script>
-  <script src="./app-20260923-48.js?v=20261221-drive-review"></script>
+  <script src="./native-pipeline.js?v=20261225-english-source"></script>
+  <script src="./app-20260923-48.js?v=20261225-english-source"></script>
 </body>
 </html>
 

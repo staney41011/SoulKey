@@ -14,6 +14,7 @@ const REQUIRED_BRIDGE_PROTOCOL = 9;
 let bridgeProtocolVersion = 0;
 let bridgeDriveSourceEditor=false;
 let bridgeCcSourceEditor=false;
+let bridgeEnglishSourceChoice=false;
 const REVIEW_CACHE_BASE = String(cfg.reviewCacheBaseUrl || "https://raw.githubusercontent.com/staney41011/SoulKey/main/studio-review-cache").replace(/\/$/,"");
 const ZH_RENDER_BATCH = 80;
 let bridgeClientReady = false;
@@ -69,7 +70,7 @@ const WORKFLOW_VERSION = 7;
 
 const workflow = [
   {key:"zh", label:"中文定稿", short:"中文定稿", hint:"來源 → ASR → 品質驗證 → 人工定稿"},
-  {key:"en-review", label:"英文定稿", short:"英定稿", hint:"優先 YouTube English CC；無 CC 時中文 → 英文 AI"},
+  {key:"en-review", label:"英文定稿", short:"英定稿", hint:"依本堂設定取得英文稿，抓不到 CC 時暫停並提示"},
   {key:"multi", label:"各國語言翻譯", short:"多語", hint:"依選擇"},
   {key:"tts", label:"各國語言音檔", short:"音檔", hint:"依選擇"}
 ];
@@ -1247,13 +1248,18 @@ function renderTasks(){
       const cloudConfirmed=confirmedRemoteTaskIds.has(t.id);
       const remoteActive=activeRemoteStatus(t);
       const nextRemote=next ? remoteStageStatus(t,next.key) : null;
-      const failureReason=remoteErrorReason(remoteActive);
+      const enFailure=remoteStageStatus(t,"en");
+      const failureReason=enFailure?.status==="error"&&(t.english_source==="youtube_cc"||enFailure.message?.includes("英文 CC"))
+        &&remoteStageStatus(t,"en-review")?.status!=="done"
+        ? "未取得英文 CC，已暫停。請開啟「英文校稿」重試，或自行選擇中文定稿翻譯英文。"
+        : remoteErrorReason(remoteActive);
       return '<article class="course-task-row" data-open-task="'+escapeHtml(t.id)+'">'+
         '<div class="course-task-main">'+
           '<div class="course-task-title">'+
             '<span class="course-lesson">'+escapeHtml(t.lesson)+'</span>'+
             '<div><b>'+escapeHtml(t.title||t.id)+'</b>'+
-            '<small>'+escapeHtml(t.course_uid||t.id)+'・第'+escapeHtml(t.period)+'期</small></div>'+
+            '<small>'+escapeHtml(t.course_uid||t.id)+'・第'+escapeHtml(t.period)+'期'+
+            (t.english_source?"・"+englishSourceLabel(t.english_source):"")+'</small></div>'+
           '</div>'+
           '<div class="course-url" title="'+escapeHtml(t.url)+'">'+escapeHtml(t.url)+'</div>'+
         '</div>'+
@@ -3098,10 +3104,33 @@ function availableLegacyTaskId(period,lessonNo){
   return base+"-R"+n;
 }
 
+function englishSourceLabel(mode){
+  return mode==="youtube_cc"?"YouTube 英文 CC":mode==="zh_translate"?"中文定稿翻譯英文":"既有課程";
+}
+
+function syncEnglishSourceField(i,period,existing){
+  const field=document.getElementById("english-source-"+i);
+  const hint=document.getElementById("english-source-hint-"+i);
+  if(!field||!hint)return;
+  const key=period+"/"+(existing?.course_uid||existing?.id||"new");
+  if(existing)field.value=existing.english_source||"";
+  else if(field.dataset.slot!==key)field.value="youtube_cc";
+  field.dataset.slot=key;
+  field.disabled=!!existing;
+  field.onchange=()=>{
+    hint.textContent=existing
+      ? "已建立，保留原稿和校稿進度。尚無英文稿時，可在英文校稿頁選擇來源。"
+      : field.value==="zh_translate" ? "中文定稿後翻譯成英文，等候人工校稿。"
+      : "僅抓取 YouTube 英文 CC。若無法取得，請到英文校稿頁重試或選擇翻譯。";
+  };
+  field.onchange();
+}
+
 function updateTaskCodes(){
   const period=Number(document.getElementById("period").value)||0;
   for(let i=1;i<=4;i++){
     const existing=taskAtSchedulePosition(period,i);
+    syncEnglishSourceField(i,period,existing);
     const id=existing?.id || availableLegacyTaskId(period,i);
     const code=document.getElementById("task-code-"+i);
     if(code){
@@ -3324,6 +3353,7 @@ document.getElementById("task-form").addEventListener("submit",async e=>{
   const entries=[1,2,3,4]
     .map(i=>({
       lessonNo:i,
+      english_source:document.getElementById("english-source-"+i)?.value,
       url:document.getElementById("youtube-url-"+i).value.trim()
     }))
     .filter(x=>x.url);
@@ -3367,11 +3397,18 @@ document.getElementById("task-form").addEventListener("submit",async e=>{
   }
 
   if(courseSavePending) return;
+  const newEntries=entries.filter(entry=>!taskAtSchedulePosition(period,entry.lessonNo));
+  if(newEntries.length && (!bridgeEnglishSourceChoice ||
+     newEntries.some(entry=>!["youtube_cc","zh_translate"].includes(entry.english_source)))){
+    alert("尚未確認控制中心支援英文來源選擇，請重新連線後再建立課程。");
+    return;
+  }
   const created=entries.map(entry=>{
     const existing=taskAtSchedulePosition(period,entry.lessonNo);
     return {
       id:existing?.id || availableLegacyTaskId(period,entry.lessonNo),
       period, lesson:"第"+entry.lessonNo+"堂", url:entry.url,
+      ...(existing?{}:{english_source:entry.english_source}),
       note:note || existing?.note || "", course_uid:existing?.course_uid || ""
     };
   });
@@ -4017,6 +4054,20 @@ async function waitForEnglishCcRefresh(taskId,button,statusEl){
   return waitForAiEnglishTranslation(taskId,button,statusEl);
 }
 
+function englishSourceRequest(task,mode){
+  if(!task?.course_uid||!bridgeEnglishSourceChoice){
+    alert("請重新連線，確認本堂英文來源後再操作。");
+    return null;
+  }
+  const previous=task.english_source||"";
+  const changing=(previous||"youtube_cc")!==mode;
+  if((changing||mode==="zh_translate")&&!confirm(
+    task.lesson+"「"+(task.title||task.id)+"」"+(changing?"確定改用":"確定使用")+
+    englishSourceLabel(mode)+"嗎？英文稿仍須人工校稿。"))return null;
+  return {course_uid:task.course_uid,expected_url:task.url,expected_english_source:previous,
+    english_source:mode,confirm_source_change:changing?"yes":"no"};
+}
+
 function dispatchEnglishCcRefresh(taskId,button,statusEl){
   if(!bridgeAuthenticated){if(statusEl)statusEl.textContent="請先連線控制中心。";return;}
   const current=tasks.find(x=>x.id===taskId);
@@ -4024,7 +4075,10 @@ function dispatchEnglishCcRefresh(taskId,button,statusEl){
     waitForEnglishCcRefresh(taskId,button,statusEl);
     return;
   }
+  const source=englishSourceRequest(current,"youtube_cc");
+  if(!source)return;
   const sent=submitBridgePost({
+    ...source,
     action:"run_stage",
     task_id:taskId,
     stage:"en",
@@ -4048,7 +4102,7 @@ function dispatchEnglishCcRefresh(taskId,button,statusEl){
   }
   const ai=document.getElementById("translate-zh-en");
   if(ai)ai.disabled=true;
-  if(statusEl) statusEl.textContent="已送出；優先擷取原影片英文字幕，必要時使用中文 Final 產生英文草稿。";
+  if(statusEl) statusEl.textContent="已送出，僅擷取 YouTube 英文 CC。無法取得時會暫停，不會改用中文翻譯。";
   window.setTimeout(()=>requestTaskStatuses(),1200);
   waitForEnglishCcRefresh(taskId,button,statusEl);
 }
@@ -4079,7 +4133,9 @@ async function waitForAiEnglishTranslation(taskId,button,statusEl){
         return;
       }
       if(remote && ["error","stale"].includes(remote.status)){
-        statusEl.textContent="英文稿取得失敗："+String(remote.message||remoteStatusText(remote.status));
+        statusEl.textContent=task?.english_source==="zh_translate"
+          ? "英文翻譯未完成，請重試。"
+          : "未取得可用的 YouTube 英文 CC。已暫停，未使用中文翻譯。請重試或自行選擇中文定稿翻譯英文。";
         button.disabled=false;
         const cc=document.getElementById("refresh-en-cc");
         const ai=document.getElementById("translate-zh-en");
@@ -4109,13 +4165,10 @@ function dispatchAiEnglishTranslation(taskId,button,statusEl){
     waitForAiEnglishTranslation(taskId,button,statusEl);
     return;
   }
-  const ok=confirm(
-    "這堂課目前沒有可用的 YouTube English CC。\n\n"+
-    "要改用已完成的中文 Final 直接進行 AI 中文 → 英文翻譯嗎？"
-  );
-  if(!ok) return;
-
+  const source=englishSourceRequest(current,"zh_translate");
+  if(!source)return;
   const sent=submitBridgePost({
+    ...source,
     action:"run_stage",
     task_id:taskId,
     stage:"en",
@@ -4146,6 +4199,8 @@ function dispatchAiEnglishTranslation(taskId,button,statusEl){
     button.disabled=true;
     button.textContent="已送出中文 → 英文";
   }
+  const cc=document.getElementById("refresh-en-cc");
+  if(cc)cc.disabled=true;
   if(statusEl){
     statusEl.textContent="已送出。來源為中文 Final，不需要重新跑 ASR 或中文校稿。";
   }
@@ -4158,15 +4213,19 @@ function showNoEnglishCcFallback(taskId){
   const list=document.getElementById("en-review-list");
   if(!list) return;
 
+  const selected=tasks.find(t=>t.id===taskId)?.english_source||"youtube_cc";
   list.innerHTML=
     '<div class="empty">'+
-      '<b>目前尚未取得可用英文字幕。</b>'+
-      '<br><br>優先擷取原生英文 CC；若未取得，請確認是否改用中文 Final 產生英文 AI 草稿。'+
-      '英文草稿仍須人工校正，不會自動定稿。'+
+      '<b>目前尚未取得可用英文稿。</b>'+
+      '<br><br>英文來源為「'+englishSourceLabel(selected)+'」。'+
+      (selected==="youtube_cc"?"擷取失敗時會暫停，只有你確認後才會改用中文翻譯。":"將使用中文定稿翻譯英文。")+
+      '英文稿仍須人工校正。'+
       '<br><br>'+
       '<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">'+
-        '<button class="ghost" id="refresh-en-cc">重新嘗試擷取 CC</button>'+
-        '<button class="primary" id="translate-zh-en">改用中文 → 英文 AI 翻譯</button>'+
+        '<button class="'+(selected==="youtube_cc"?"primary":"ghost")+'" id="refresh-en-cc">'+
+          (selected==="youtube_cc"?"重新抓取 YouTube 英文 CC":"改用 YouTube 英文 CC")+'</button>'+
+        '<button class="'+(selected==="zh_translate"?"primary":"ghost")+'" id="translate-zh-en">'+
+          (selected==="zh_translate"?"使用中文定稿翻譯英文":"改用中文定稿翻譯英文")+'</button>'+
       '</div>'+
       '<div class="muted" id="en-fallback-status" style="margin-top:12px"></div>'+
     '</div>';
@@ -5420,6 +5479,7 @@ window.addEventListener("message",event=>{
       bridgeAuthenticated=false;clearCentralTerms();
       bridgeDriveSourceEditor=false;
       bridgeCcSourceEditor=false;
+      bridgeEnglishSourceChoice=false;
       resetCcSourceEditor();
       resetDriveSourceEditor();
       confirmedRemoteTaskIds.clear();
@@ -5481,7 +5541,9 @@ window.addEventListener("message",event=>{
           ? ("\n新課程："+fresh+" 堂；中文逐字稿已自動啟動："+started+
             " 堂"+(pending?"；等待自動重試："+pending+" 堂。":"。"))
           : "\n原有課程已同步，沒有重複啟動中文辨識。";
-        alert("Google Sheets 已確認儲存 "+saved.length+" 堂課。"+status);
+        const sources=saved.filter(x=>x.created).map(x=>x.lesson+"　"+englishSourceLabel(x.english_source));
+        alert("Google Sheets 已確認儲存 "+saved.length+" 堂課。"+status+
+          (sources.length?"\n"+sources.join("\n"):""));
         window.setTimeout(()=>requestTaskStatuses(),500);
       }
     }else{
@@ -5499,7 +5561,9 @@ window.addEventListener("message",event=>{
         apiState.className="ok";
       }
       bridgeAuthenticated=true; // first verified central snapshot
+      bridgeEnglishSourceChoice=data.english_source_choice===true;
       mergeRemoteTasks(data.tasks||[]);
+      if(currentView==="new-task")updateTaskCodes();
       openRegisteredReviewLink();
       window.SoulKeyNativeUI?.requestPeriod(jsonpBridgeRequest);
       jsonpBridgeRequest({action:"glossary_list"});
@@ -5601,9 +5665,15 @@ window.addEventListener("message",event=>{
           if(String(data.error||"")==="chinese_final_missing"){
             const translate=document.getElementById("translate-zh-en");
             if(translate)translate.disabled=true;
+            const cc=document.getElementById("refresh-en-cc");
+            if(cc)cc.disabled=true;
             if(status)status.textContent="這堂課尚未完成中文人工定稿，請先完成中文定稿，之後再產生英文初稿。";
           }else if(status && String(data.error||"")==="english_source_not_generated"){
-            status.textContent="中文人工定稿已存在，但英文初稿尚未產生。請按「使用中文 Final 進行 AI 翻譯」，建立可以逐段校正的英文草稿。";
+            const task=tasks.find(t=>t.id===(data.task_id||selectedTaskId));
+            if(!englishTranslationActive(remoteStageStatus(task,"en")))
+              status.textContent=task?.english_source==="zh_translate"?
+                "尚未取得英文翻譯，可重試中文定稿翻譯英文。":
+                "尚未取得 YouTube 英文 CC。可重試，或確認改用中文定稿翻譯英文。";
           }else if(status)status.textContent="此堂英文來源尚未建立："+(data.message || data.error || "未知錯誤");
         }
       }else{
@@ -5812,6 +5882,13 @@ window.addEventListener("message",event=>{
 
   if(data.type==="run_stage"){
     if(data.ok){
+      if(data.stage==="en"&&data.english_source){
+        const task=tasks.find(t=>t.id===data.task_id);
+        if(task && (task.english_source||"youtube_cc")!==data.english_source){
+          task.english_source=data.english_source;
+          requestTasksFromControlCenter();
+        }
+      }
       const audioStatus=document.getElementById("youtube-audio-status");
       if(
         currentView==="youtube-audio" &&
@@ -5822,12 +5899,19 @@ window.addEventListener("message",event=>{
       }
       requestTaskStatuses();
     }else{
-      if(data.error==="dispatch_busy" && data.task_id && data.stage==="en"){
+      if(data.task_id && data.stage==="en"){
+        const task=tasks.find(t=>t.id===data.task_id);
+        if(task?.remoteStages?.en?.status==="queued")delete task.remoteStages.en;
+        requestTasksFromControlCenter();
         const watcher=englishTranslationWatchers.get(String(data.task_id));
         if(watcher)watcher.cancelled=true;
         if(String(selectedTaskId||"")===String(data.task_id)){
           const state=document.getElementById("en-fallback-status");
-          if(state)state.textContent="控制中心忙碌，本次尚未派工；請重新讀取中央狀態後再操作。";
+          if(state)state.textContent=data.message||"英文任務尚未送出，請重新整理。";
+          for(const id of ["refresh-en-cc","translate-zh-en"]){
+            const b=document.getElementById(id);
+            if(b)b.disabled=data.error==="chinese_final_missing";
+          }
         }
         requestTaskStatuses();
       }

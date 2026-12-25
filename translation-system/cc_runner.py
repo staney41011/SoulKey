@@ -142,8 +142,10 @@ def main():
     if not task["youtube_url"]:
         raise RuntimeError("任務缺少 YouTube URL")
 
-    if args.refresh_english_review and os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true":
+    strict_cc = os.getenv("SOULKEY_ENGLISH_SOURCE") == "youtube_cc"
+    if args.refresh_english_review and (strict_cc or os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true"):
         from supadata_cc_handoff import prepare_native_cc
+        from supadata_native_cc import fetch_youtube_english
         from cc_source_registry import resolve_cc_source
         from web_job_worker import fetch_runtime
         cc_url=resolve_cc_source(sheets,task)
@@ -151,6 +153,8 @@ def main():
             fresh=fetch_runtime(os.environ["SOULKEY_BRIDGE_URL"],os.environ["SOULKEY_RUNTIME_NONCE"])
             if fresh.get("task_id")!=args.task_id or fresh.get("stage")!="en" or not fresh.get("google_access_token"):
                 raise RuntimeError("central_english_authorization_changed")
+            if strict_cc and fresh.get("english_source")!="youtube_cc":
+                raise RuntimeError("central_english_source_changed")
             os.environ["GOOGLE_ACCESS_TOKEN"]=fresh["google_access_token"]
             matching=[row for row in read_values(sheets,SPREADSHEET_ID,TASK_SHEET_RANGE)
                       if row and str(row[0]).strip()==args.task_id]
@@ -164,9 +168,10 @@ def main():
             if resolve_cc_source(sheets,task)!=cc_url:
                 raise RuntimeError("central_cc_registration_changed")
         folders=resolve_lesson_folders(drive,sheets,task["period"],task["lesson"])
-        qa,matched,total=prepare_native_cc(drive,sheets,task,folders,authorize,cc_url=cc_url)
+        qa,matched,total=prepare_native_cc(drive,sheets,task,folders,authorize,cc_url=cc_url,
+            fetch_track=fetch_youtube_english if strict_cc else None)
         # English review reads the verified Drive youtube.en.json directly.
-        print("[SUPADATA NATIVE CC] "+json.dumps(qa)+" aligned="+str(matched)+"/"+str(total),flush=True)
+        print("[YOUTUBE NATIVE CC] "+json.dumps(qa)+" aligned="+str(matched)+"/"+str(total),flush=True)
         return 0
 
     run_id = new_run_id(args.task_id, "cc")

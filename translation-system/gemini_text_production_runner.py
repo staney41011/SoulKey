@@ -576,12 +576,13 @@ def stage_vernacular(client, drive, sheets, task, folders, glossary_rows, workdi
 
 
 def stage_en(client, drive, sheets, task, folders, glossary_rows, workdir, *, run_id=None):
-    # The human-approved Chinese lecture manuscript is authoritative when
-    # English CC is unavailable. Vernacular Final is only a secondary source.
-    candidates = [
-        (folders["transcript"], "zh-TW.final.json"),
-        (folders["translation"], "zh-TW.vernacular.final.json"),
-    ]
+    # A source-bound job may only translate the chosen Chinese Final.
+    mode = os.getenv("SOULKEY_ENGLISH_SOURCE")
+    if mode and mode != "zh_translate":
+        raise RuntimeError("english_translation_not_selected")
+    candidates = [(folders["transcript"], "zh-TW.final.json")]
+    if not mode:
+        candidates.append((folders["translation"], "zh-TW.vernacular.final.json"))
     source_path = None
     source_name = None
     for folder, name in candidates:
@@ -591,6 +592,8 @@ def stage_en(client, drive, sheets, task, folders, glossary_rows, workdir, *, ru
             source_name = name
             break
     if not source_path:
+        if mode:
+            raise RuntimeError("未取得選定的中文定稿，已停止英譯")
         raise RuntimeError(
             "找不到 zh-TW.vernacular.final.json 或 zh-TW.final.json"
         )

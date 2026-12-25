@@ -406,6 +406,11 @@ def main():
 
         if args.stage == "en" and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "en"):
             raise RuntimeError("中央英文任務識別不符，停止執行")
+        if args.stage == "en" and runtime.get("english_source"):
+            expected = "youtube_cc" if args.lang == "cc-refresh" else "zh_translate"
+            if expected != runtime["english_source"]:
+                raise RuntimeError("英文來源與中央派工不符，已停止執行")
+            os.environ["SOULKEY_ENGLISH_SOURCE"] = expected
         zh_api_only = args.stage == "zh" and os.getenv("SOULKEY_ZH_API_ONLY") == "1"
         from manual_zh_handoff import manual_only
         skip_zh_ai_polish = manual_only(args.task_id,args.stage,
@@ -1187,7 +1192,11 @@ def main():
                     print("[CC] Optional provider setup incomplete; trying direct caption paths: "
                           + type(exc).__name__, flush=True)
 
-            if os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true":
+            if runtime.get("english_source") == "youtube_cc":
+                refresh_cc_runtime()
+                run(cmd)
+                cc_obtained=True
+            elif os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true":
                 refresh_cc_runtime()
                 run(cmd)
                 cmd=None

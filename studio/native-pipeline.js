@@ -21,7 +21,7 @@
     if(zh?.status==="queued")return "中文辨識待排隊";
     if(zh?.status==="running")return "中文處理中";
     if(zh?.status==="needs_review")return "待中文人工定稿";
-    if(en?.status==="error")return "英文稿取得失敗";
+    if(en?.status==="error")return task?.english_source==="youtube_cc"?"英文 CC 未取得，請到英文校稿重試":"英文稿取得失敗";
     if(en?.status==="queued"||en?.status==="running")return "英文稿處理中";
     return "待英文人工定稿";
   }

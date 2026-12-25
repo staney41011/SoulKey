@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 from supadata_native_cc import canonical_video_id,fetch_native_english,fetch_video_duration,validate_rows,NativeCCError
 
-def prepare_native_cc(drive,sheets,task,folders,authorize,*,cc_url=None):
+def prepare_native_cc(drive,sheets,task,folders,authorize,*,cc_url=None,fetch_track=None):
     from google_io import find_file,download_drive_file
     from source_revision import _read_json
     from source_video_duration import verified_original_duration
@@ -18,7 +18,7 @@ def prepare_native_cc(drive,sheets,task,folders,authorize,*,cc_url=None):
     cc_vid=canonical_video_id(cc_url)
     def protect():
         authorize()
-        if any(find_file(drive,translation,n) for n in ("en.final.json","en.review.draft.json","en.json")):
+        if any(find_file(drive,translation,n) for n in ("en.final.json","en.review.draft.json","en.review.edits.json","en.json","en.translation_checkpoint.json")):
             raise NativeCCError("existing_english_manuscript_protected")
         if not find_file(drive,transcript,"zh-TW.final.json"):
             raise NativeCCError("approved_chinese_final_required")
@@ -48,6 +48,8 @@ def prepare_native_cc(drive,sheets,task,folders,authorize,*,cc_url=None):
             raise NativeCCError("approved_audio_duration_mismatch")
         existing=_read_json(drive,source,"youtube.en.json",work)
         if existing is not None:
+            if fetch_track is not None and existing.get("mode") != "native":
+                raise NativeCCError("existing_cc_native_source_unverified")
             if existing.get("video_id")!=cc_vid or not str(existing.get("language","")).lower().startswith("en"):
                 raise NativeCCError("existing_cc_source_mismatch_protected")
             if cc_vid!=vid and (existing.get("playback_video_id")!=vid or
@@ -62,7 +64,7 @@ def prepare_native_cc(drive,sheets,task,folders,authorize,*,cc_url=None):
                 cc_duration=fetch_video_duration(cc_url)
                 if abs(cc_duration-float(duration))>3:
                     raise NativeCCError("registered_cc_duration_mismatch")
-            payload=fetch_native_english(cc_url,cc_duration)
+            payload=(fetch_track or fetch_native_english)(cc_url,cc_duration)
             qa=validate_rows(payload["segments"],duration)
             payload["qa"]=qa
             payload["playback_video_id"]=vid
