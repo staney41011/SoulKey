@@ -16,13 +16,18 @@ function pickFunction(name) {
 class Sheet {
   constructor(rows) { this.rows = rows.map(x => x.slice()); }
   getLastRow() { return this.rows.length; }
-  getMaxColumns() { return 26; }
+  getMaxColumns() { return this.rows[0].length; }
+  insertColumnsAfter(col, count) {
+    assert.equal(col, this.getMaxColumns());
+    for (const row of this.rows) row.push(...Array(count).fill(""));
+  }
   getDataRange() { return {getValues: () => this.rows.map(x => x.slice())}; }
   getRange(row, col, height, width) {
     const sheet = this;
     height ||= 1;
     width ||= 1;
     return {
+      getValue() { return this.getValues()[0][0]; },
       getValues() {
         return Array.from({length:height}, (_, i) =>
           Array.from({length:width}, (_, j) => sheet.rows[row-1+i]?.[col-1+j] ?? ""));
@@ -59,8 +64,6 @@ const cache = new Map();
 const sandbox = {
   Set, Number, String, Math,
   TASK_SHEET_NAME:"任務佇列",
-  TASK_TOTAL_COLUMNS:26,
-  TASK_COL:{course_uid:20,schedule_status:21,original_period:22,original_lesson:23},
   getSheetByName_:()=>sheet,
   CacheService:{getScriptCache:()=>({
     get:(k)=>cache.get(k),
@@ -81,6 +84,7 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext(
+  source.slice(source.indexOf("const TASK_TOTAL_COLUMNS ="),source.indexOf("const MACHINE_STAGES =")) +
   pickFunction("ensureTaskIdentitySchema_") + "\n" +
   pickFunction("upsertTasks_"),
   sandbox, {filename:"Code.gs"}
@@ -88,14 +92,18 @@ vm.runInContext(
 sandbox.ensureTaskIdentitySchema_();
 assert.deepEqual(sheet.rows.slice(1).map(x=>x[20]),
   ["SKC-000016","SKC-000017","SKC-000018","SKC-000019"]);
-assert.equal(cache.get("task-identity-schema-v2"),"ok");
+assert.equal(cache.get("task-identity-schema-v3"),"ok");
+assert.equal(sheet.getMaxColumns(),27);
+assert.equal(sheet.rows[0][26],"英文來源");
+assert.ok(sheet.rows.slice(1).every(row=>row[26]===""),"legacy lessons retain their original state");
 
 // A browser may send another lesson's stale UID; it is never authoritative.
 const res = sandbox.upsertTasks_([
   {id:"P258-L01",period:258,lesson:"第1堂",url:"https://youtu.be/new1",course_uid:"SKC-000017"},
-  {id:"P258-L02",period:258,lesson:"第2堂",url:"https://youtu.be/new2",course_uid:"SKC-000017"}
+  {id:"P258-L02",period:258,lesson:"第2堂",url:"https://youtu.be/new2",english_source:"zh_translate",course_uid:"SKC-000017"}
 ]);
 assert.deepEqual(Array.from(res, x=>x.course_uid),["SKC-000020","SKC-000021"]);
+assert.deepEqual(sheet.rows.slice(-2).map(row=>row[26]),["youtube_cc","zh_translate"]);
 assert.equal(lockedCalls,1);
 assert.equal(unlockCalls,1);
 
