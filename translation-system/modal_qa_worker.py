@@ -201,10 +201,18 @@ def explicit_qa_scope(req, now=None):
                 match.group(1) + ":" + now.strftime("%Y-%m"))
 
 
+def explicit_paid_qa_scope(req):
+    # Owner approval applies only to P267 this calendar month, up to $6 net.
+    return (explicit_qa_scope(req) and
+            str(req.get("task_id","")).startswith("P267-") and
+            os.environ.get("SOULKEY_MODAL_QA_PAID_AUTHORIZATION")=="P267:2026-12:6")
+
+
 def check_qa_budget(modal, req, *, smoke=False):
     from decimal import Decimal
     from modal_client import check_budget
-    if os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED") == "true":
+    paid = not smoke and explicit_paid_qa_scope(req)
+    if not paid and os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED") == "true":
         return check_budget(modal)
     if smoke or not explicit_qa_scope(req):
         raise RuntimeError("modal_budget_guard_stop")
@@ -215,12 +223,23 @@ def check_qa_budget(modal, req, *, smoke=False):
     try:
         summary = modal.Workspace.from_context().billing.summary()
         used, billed = Decimal(str(summary.metered_cost)), Decimal(str(summary.billed_cost))
-        reserve=Decimal("4") if os.environ.get("MODE")=="period_job" else Decimal("2")
-        if not used.is_finite() or not billed.is_finite() or used < 0 or billed != 0 or used + reserve > Decimal("27"):
+        if not used.is_finite() or not billed.is_finite() or used < 0 or billed < 0:
             raise ValueError()
+        if paid:
+            # Separate metered ceiling and net ceiling; count both possible active
+            # containers plus a margin for billing delay. No provider hard cap is
+            # asserted. Fail closed on unavailable or inconsistent readings.
+            reserve=Decimal("4.5") if os.environ.get("MODE")=="period_job" else Decimal("2.5")
+            if billed+reserve>Decimal("6") or used+reserve>Decimal("34") or billed>used:
+                raise ValueError()
+        else:
+            reserve=Decimal("4") if os.environ.get("MODE")=="period_job" else Decimal("2")
+            if billed != 0 or used + reserve > Decimal("27"):
+                raise ValueError()
     except Exception:
         raise RuntimeError("modal_budget_guard_stop") from None
-    print("MODAL_QA_APPROVED_PERIOD_BUDGET guard_passed", flush=True)
+    print("MODAL_QA_APPROVED_PAID_PERIOD_BUDGET guard_passed" if paid else
+          "MODAL_QA_APPROVED_PERIOD_BUDGET guard_passed", flush=True)
 
 
 def budgeted_model(req,smoke=False):

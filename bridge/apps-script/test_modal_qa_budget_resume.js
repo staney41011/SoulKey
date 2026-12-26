@@ -40,3 +40,16 @@ propsMap.delete("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1");
 assert.equal(ctx.skModalQARefillPeriod_("P267").reason,"modal_qa_dispatched");
 assert.equal(refillCalls,1);
 console.log("PASS scoped refill respects active period and budget cooldown");
+
+propsMap.set("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1",String(Date.now()+86400000));
+report={task_id:"P267-L01",lang:"id",source_file_id:"source",last_error:"modal_budget_guard_stop",
+ modal_job:{state:"deferred",id:"wrong"}};
+assert.equal(ctx.soulkeyModalQAResumePaidP267_("P267").reason,"budget_pause_not_verified");
+assert.ok(propsMap.has("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1"));
+report.modal_job.id="55f09e30-c2ec-47d7-9d0a-b541d4229113";
+propsMap.set("SOULKEY_MODAL_QA_ACTIVE_V1",JSON.stringify([{job_id:"active",expires_ms:Date.now()+100000}]));
+assert.equal(ctx.soulkeyModalQAResumePaidP267_("P267").reason,"active_qa_job");
+propsMap.delete("SOULKEY_MODAL_QA_ACTIVE_V1");
+assert.equal(ctx.soulkeyModalQAResumePaidP267_("P267").reason,"budget_pause_resumed");
+assert.equal(ctx.soulkeyModalQAResumePaidP267_("P267").reason,"not_paused");
+console.log("PASS paid scope resume clears only exact verified paused incident");

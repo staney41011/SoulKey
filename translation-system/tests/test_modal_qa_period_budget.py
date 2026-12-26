@@ -36,6 +36,22 @@ class PeriodBudgetTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P267-L01"})
             summary.return_value=SimpleNamespace(metered_cost=Decimal("22.99"),billed_cost=Decimal("0"))
             check_qa_budget(modal,{"task_id":"P267-L02"})
+    def test_paid_scope_and_dual_ceiling(self):
+        summary=MagicMock()
+        modal=SimpleNamespace(Workspace=SimpleNamespace(from_context=lambda:SimpleNamespace(billing=SimpleNamespace(summary=summary))))
+        env={"MODE":"period_job","SOULKEY_MODAL_QA_PAID_AUTHORIZATION":"P267:2026-12:6"}
+        with patch.dict("os.environ",env,clear=True),patch("modal_qa_worker.explicit_qa_scope",return_value=True):
+            for used,billed in [("29.51","0"),("25","1.51"),("25","NaN"),("25","-1")]:
+                summary.return_value=SimpleNamespace(metered_cost=Decimal(used),billed_cost=Decimal(billed))
+                with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P267-L01"})
+            summary.return_value=SimpleNamespace(metered_cost=Decimal("22.54"),billed_cost=Decimal("0"))
+            check_qa_budget(modal,{"task_id":"P267-L01"})
+            summary.return_value=SimpleNamespace(metered_cost=Decimal("29.50"),billed_cost=Decimal("1.50"))
+            check_qa_budget(modal,{"task_id":"P267-L02"})
+            summary.return_value=SimpleNamespace(metered_cost=Decimal("28"),billed_cost=Decimal("0"))
+            with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P268-L01"})
+        with patch.dict("os.environ",env,clear=True),patch("modal_qa_worker.explicit_qa_scope",return_value=False):
+            with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P267-L01"})
     def test_only_explicit_real_job_enters_model(self):
         with patch.dict("os.environ",{},clear=True),patch("modal_qa_worker.explicit_qa_scope",return_value=True),patch("modal_qa_worker.run_model",return_value=[1]) as run:
             self.assertEqual(budgeted_model({"task_id":"P267-L01"}),([1],"modal"))

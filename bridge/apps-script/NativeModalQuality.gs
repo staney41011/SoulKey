@@ -45,6 +45,32 @@ function soulkeyModalQAResumeBudget_(scope){
     return {ok:true,stage:"native_sheets",mode:"modal_qa_resume_budget",reason:"budget_pause_resumed"};
   }finally{lock.releaseLock();}
 }
+// A second, specifically owner-approved restart for the verified 23:36
+// P267-L01 Indonesian budget stop. Never clear an unrelated or future pause.
+function soulkeyModalQAResumePaidP267_(scope){
+  if(scope!=="P267"||soulkeyNextNow_().slice(0,7)!=="2026-12")
+    return {ok:false,stage:"native_sheets",reason:"outside_paid_scope"};
+  const props=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
+  if(!lock.tryLock(5000))return {ok:false,stage:"native_sheets",reason:"busy"};
+  try{
+    if(!skModalQAReady_()||Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))!==267)
+      return {ok:false,stage:"native_sheets",reason:"period_not_active"};
+    if(Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)<=Date.now())
+      return {ok:true,stage:"native_sheets",mode:"modal_qa_resume_paid_p267",reason:"not_paused"};
+    if(skModalQAReadJobs_(props).some(x=>Number(x.expires_ms)>Date.now()))
+      return {ok:false,stage:"native_sheets",reason:"active_qa_job"};
+    const source=soulkeyNextSources_("P267-L01",true).find(x=>x.task==="P267-L01");
+    const report=source&&readJsonFile_(source.folder,skModalQAReportName_("id"));
+    if(!report||report.task_id!=="P267-L01"||report.lang!=="id"||
+       report.source_file_id!==source.source_file_id||report.last_error!=="modal_budget_guard_stop"||
+       !report.modal_job||report.modal_job.state!=="deferred"||
+       report.modal_job.id!=="55f09e30-c2ec-47d7-9d0a-b541d4229113")
+      return {ok:false,stage:"native_sheets",reason:"budget_pause_not_verified"};
+    props.deleteProperty(SK_MODAL_QA_PAUSE);
+    soulkeyNextWake_("authorized_p267_paid_budget_resume");
+    return {ok:true,stage:"native_sheets",mode:"modal_qa_resume_paid_p267",reason:"budget_pause_resumed"};
+  }finally{lock.releaseLock();}
+}
 function skModalQAReadJobs_(props){
   try{
     const value=JSON.parse(props.getProperty(SK_MODAL_QA_ACTIVE)||"null");
