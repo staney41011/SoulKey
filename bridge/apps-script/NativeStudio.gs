@@ -21,12 +21,102 @@ function soulkeyStudioTermRow_(row){
   return {name:String(row[0]||"").trim(),category:String(row[1]||""),
     description:String(row[2]||""),en:String(row[3]||"").trim(),
     locked:String(row[8]||"").toUpperCase()==="TRUE",note:note,
-    aliases:aliases?aliases[1].trim():""};
+    aliases:aliases?aliases[1].trim():"",
+    targets:{th:String(row[4]||""),es:String(row[5]||""),id:String(row[6]||""),vi:String(row[7]||""),km:String(row[14]||"")}};
 }
 function soulkeyStudioGlossaryRows_(){
   const sheet=getSheetByName_("專有名詞庫");
   return sheet.getDataRange().getDisplayValues().slice(1).map(soulkeyStudioTermRow_)
     .filter(function(x){return !!x.name;}).slice(0,800);
+}
+// Candidates are evidence, NOT vocabulary. Neither the ASR nor translation
+// paths read this tab. A reviewer may handle them later, independently.
+const SK_TERM_CANDIDATE_TAB="專有名詞候選";
+const SK_TERM_CANDIDATE_HEADERS=["候選ID","建議詞","任務ID","來源版本","段落ID",
+  "起始秒","原文短摘","同版出現次數","狀態","更新時間","確認標準詞"];
+
+function skTermCandidateSheet_(create){
+  const book=SpreadsheetApp.openById(CONTROL_SHEET_ID);
+  let sheet=book.getSheetByName(SK_TERM_CANDIDATE_TAB);
+  if(!sheet&&create){
+    sheet=book.insertSheet(SK_TERM_CANDIDATE_TAB);
+    sheet.getRange(1,1,1,SK_TERM_CANDIDATE_HEADERS.length).setValues([SK_TERM_CANDIDATE_HEADERS]);
+    sheet.setFrozenRows(1);
+  }
+  if(sheet&&JSON.stringify(sheet.getRange(1,1,1,SK_TERM_CANDIDATE_HEADERS.length).getDisplayValues()[0])
+      !==JSON.stringify(SK_TERM_CANDIDATE_HEADERS))throw Error("candidate_schema_conflict");
+  return sheet;
+}
+function skTermCandidatesFromReport_(task,report,known){
+  if(!report||report.task_id!==task||report.ai_polish_status!=="completed"||
+     !/^[a-f0-9]{64}$/.test(String(report.source_sha256||""))||
+     !Array.isArray(report.segments))return [];
+  const map=new Map();
+  const existing=new Set(known||[]);
+  for(const seg of report.segments){
+    if(!Number.isInteger(seg.id)||!Number.isFinite(seg.start)||
+       typeof seg.source_text!=="string"||!Array.isArray(seg.term_candidates))continue;
+    const seen=new Set();
+    for(const item of seg.term_candidates){
+      const term=typeof item==="string"?item.trim().normalize("NFC"):"";
+      // The model can hallucinate a term; only short Chinese phrases are
+      // eligible for human review. The context is the original ASR, not proof.
+      if(!/^[\p{Script=Han}]{2,30}$/u.test(term)||existing.has(term)||seen.has(term))continue;
+      seen.add(term);
+      if(map.has(term)){map.get(term).count++;continue;}
+      if(map.size>=80)continue;
+      map.set(term,{term,task,revision:report.source_sha256,segment:seg.id,
+         start:seg.start,context:seg.source_text.slice(0,120),count:1});
+    }
+  }
+  return Array.from(map.values()).map(x=>Object.assign(x,{
+    id:soulkeyNextSha_(JSON.stringify([x.task,x.revision,x.term]))}));
+}
+// Called under the native scheduler's existing lock. Failure is logged and
+// does not modify transcription, Final, English handoff or publication.
+function skTermCollectReport_(task,report){
+  const known=soulkeyStudioGlossaryRows_().map(x=>x.name);
+  const candidates=skTermCandidatesFromReport_(task,report,known);
+  if(!candidates.length)return 0;
+  const sheet=skTermCandidateSheet_(true);
+  const ids=new Set(sheet.getLastRow()>1?sheet.getRange(2,1,sheet.getLastRow()-1,1)
+    .getDisplayValues().map(x=>x[0]):[]);
+  const values=candidates.filter(x=>!ids.has(x.id)).map(x=>[x.id,x.term,x.task,x.revision,
+    x.segment,x.start,soulkeyNextSheetLiteral_(x.context),x.count,"待確認",soulkeyNextNow_(),""]);
+  if(values.length){
+    const needed=sheet.getLastRow()+values.length-sheet.getMaxRows();
+    if(needed>0)sheet.insertRowsAfter(sheet.getMaxRows(),needed);
+    sheet.getRange(sheet.getLastRow()+1,1,values.length,11).setValues(values);
+  }
+  return values.length;
+}
+function skTermCandidateList_(){
+  const sheet=skTermCandidateSheet_(false);
+  if(!sheet||sheet.getLastRow()<2)return [];
+  // Source excerpt stays in the same authenticated Studio boundary.
+  return sheet.getRange(2,1,sheet.getLastRow()-1,11).getValues().filter(r=>r[8]==="待確認")
+    .slice(-300).reverse().map(r=>({id:String(r[0]),term:String(r[1]),task:String(r[2]),
+      segment:Number(r[4]),start:Number(r[5]),context:String(r[6]),count:Number(r[7])}));
+}
+function skTermCandidateIndex_(sheet,id){
+  if(!sheet||!(/^[a-f0-9]{64}$/.test(id)))return 0;
+  const matches=sheet.getRange(2,1,Math.max(1,sheet.getLastRow()-1),1)
+    .getDisplayValues().map((r,i)=>r[0]===id?i+2:0).filter(Boolean);
+  return matches.length===1?matches[0]:0;
+}
+function skTermCandidateDismiss_(id){
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(5000))return {ok:false,error:"busy"};
+  try{
+    const sheet=skTermCandidateSheet_(false),index=skTermCandidateIndex_(sheet,id);
+    if(!index)return {ok:false,error:"candidate_not_found"};
+    const cur=sheet.getRange(index,9).getValue();
+    if(cur==="忽略")return {ok:true};
+    if(cur!=="待確認")return {ok:false,error:"candidate_already_reviewed"};
+    sheet.getRange(index,9,1,3).setValues([["忽略",soulkeyNextNow_(),""]]);
+    SpreadsheetApp.flush();
+    return {ok:sheet.getRange(index,9).getValue()==="忽略"};
+  }finally{lock.releaseLock();}
 }
 function soulkeyStudioGlossaryUpsert_(request){
   const name=String(request.name||"").trim(),en=String(request.en||"").trim();
@@ -34,15 +124,28 @@ function soulkeyStudioGlossaryUpsert_(request){
   const desc=String(request.description||"").trim();
   const aliases=String(request.aliases||"").trim();
   const confirm=request.confirm_english===true;
+  const candidateId=String(request.candidate_id||"");
+  const edit=request.edit_existing===true;
+  let expected=null,targets={};
+  try{expected=request.expected?JSON.parse(request.expected):null;targets=request.targets?JSON.parse(request.targets):{};}catch(_){return {source:"soulkey-bridge",type:"glossary_saved",ok:false,name,request_id:String(request.request_id||""),error:"invalid_glossary_term"};}
+  const targetCols={th:5,es:6,id:7,vi:8,km:15};
   const reply={source:"soulkey-bridge",type:"glossary_saved",ok:false,name:name,
     request_id:String(request.request_id||"").slice(0,100)};
   function reject(error){return Object.assign(reply,{error:error});}
   if(!name||name.length>80||en.length>180||desc.length>500||category.length>70||
-     aliases.length>300||/[\r\n]/.test(aliases)||confirm&&!en)return reject("invalid_glossary_term");
+     aliases.length>300||/[\r\n]/.test(aliases)||confirm&&!en||!targets||typeof targets!=="object"||Array.isArray(targets)||
+     Object.keys(targets).some(k=>!Object.prototype.hasOwnProperty.call(targetCols,k)||typeof targets[k]!=="string"||targets[k].length>180))return reject("invalid_glossary_term");
   const lock=LockService.getScriptLock();
   if(!lock.tryLock(5000))return reject("busy");
   try{
     const sheet=getSheetByName_("專有名詞庫");
+    const candidateSheet=candidateId?skTermCandidateSheet_(false):null;
+    const candidateIndex=candidateId?skTermCandidateIndex_(candidateSheet,candidateId):0;
+    if(candidateId&&!candidateIndex)return reject("candidate_not_found");
+    if(candidateIndex){
+      const state=candidateSheet.getRange(candidateIndex,9,1,3).getValues()[0];
+      if(state[0]!=="待確認"&&!(state[0]==="已確認"&&state[2]===name))return reject("candidate_already_reviewed");
+    }
     const rows=sheet.getDataRange().getValues(),matches=[];
     for(let i=1;i<rows.length;i++){
       if(String(rows[i][0]||"").trim()===name)matches.push(i+1);
@@ -50,17 +153,27 @@ function soulkeyStudioGlossaryUpsert_(request){
     if(matches.length>1)return reject("duplicate_glossary_term");
     let index=matches[0],mode="existing";
     const prev=soulkeyStudioTermRow_(index?rows[index-1]:[]);
-    if(en&&prev.en&&prev.en!==en)return reject("existing_translation_conflict_requires_review");
-    if(aliases&&prev.aliases&&aliases!==prev.aliases||desc&&prev.description&&desc!==prev.description)
+    if(edit&&(!index||!expected||expected.name!==prev.name||expected.category!==prev.category||
+      expected.en!==prev.en||expected.description!==prev.description||expected.aliases!==prev.aliases||
+      expected.locked!==prev.locked||Object.keys(targetCols).some(k=>expected.targets?.[k]!==prev.targets[k])))
+      return reject("glossary_changed_reload");
+    if(!edit&&en&&prev.en&&prev.en!==en)return reject("existing_translation_conflict_requires_review");
+    if(!edit&&(aliases&&prev.aliases&&aliases!==prev.aliases||desc&&prev.description&&desc!==prev.description))
       return reject("existing_metadata_conflict");
-    const note=aliases&&!prev.aliases?(prev.note?prev.note+"\n":"")+"別名："+aliases:prev.note;
-    if(en&&(!prev.en||confirm&&!prev.locked))skNQPreserveLegacyTerms_(rows);
+    if(!edit&&index&&Object.keys(targets).some(k=>targets[k]&&prev.targets[k]&&targets[k]!==prev.targets[k]))
+      return reject("existing_translation_conflict_requires_review");
+    let note=prev.note;
+    if(edit){note=note.replace(/(?:^|\n)別名：[^\n]*/g,"").trim();if(aliases)note+=(note?"\n":"")+"別名："+aliases;}
+    else if(aliases&&!prev.aliases)note+=(note?"\n":"")+"別名："+aliases;
+    if(edit||en&&(!prev.en||confirm&&!prev.locked)||Object.keys(targets).some(k=>targets[k]))skNQPreserveLegacyTerms_(rows);
     if(index){
       const changes=[];
-      if(en&&!prev.en)changes.push([4,en]);
-      if(desc&&!prev.description)changes.push([3,desc]);
-      if(aliases&&!prev.aliases)changes.push([10,note]);
+      if(edit&&category!==prev.category)changes.push([2,category]);
+      if(edit?en!==prev.en:en&&!prev.en)changes.push([4,en]);
+      if(edit?desc!==prev.description:desc&&!prev.description)changes.push([3,desc]);
+      if(edit?aliases!==prev.aliases:aliases&&!prev.aliases)changes.push([10,note]);
       if(confirm&&!prev.locked)changes.push([9,true]);
+      Object.keys(targets).forEach(k=>{if(edit?targets[k]!==prev.targets[k]:targets[k]&&!prev.targets[k])changes.push([targetCols[k],targets[k]]);});
       changes.forEach(function(x){
         sheet.getRange(index,x[0]).setValue(typeof x[1]==="string"?soulkeyNextSheetLiteral_(x[1]):x[1]);
       });
@@ -68,16 +181,24 @@ function soulkeyStudioGlossaryUpsert_(request){
     }else{
       const row=new Array(Math.max(sheet.getLastColumn(),21)).fill("");
       row[0]=name;row[1]=category;row[2]=desc;row[3]=en;row[8]=confirm;
-      row[9]=note||(confirm?"由人工英文定稿學習":"SoulKey Studio 中央同步");
+      Object.keys(targets).forEach(k=>row[targetCols[k]-1]=targets[k]);
+      row[9]=note||(confirm?"由人工確認詞庫":"SoulKey Studio 中央同步");
       sheet.appendRow(row.map(function(v){return typeof v==="string"?soulkeyNextSheetLiteral_(v):v;}));
       index=sheet.getLastRow();mode="created";
     }
     if(mode!=="existing")SpreadsheetApp.flush();
-    const saved=soulkeyStudioTermRow_(sheet.getRange(index,1,1,10).getDisplayValues()[0]);
-    if(saved.name!==name||en&&saved.en!==en||confirm&&!saved.locked||
-       aliases&&saved.aliases!==aliases||desc&&saved.description!==desc)
+    const saved=soulkeyStudioTermRow_(sheet.getRange(index,1,1,Math.max(15,sheet.getLastColumn())).getDisplayValues()[0]);
+    if(saved.name!==name||(edit||en)&&saved.en!==en||confirm&&!saved.locked||
+       (edit||aliases)&&saved.aliases!==aliases||(edit||desc)&&saved.description!==desc||
+       edit&&saved.category!==category||
+       Object.keys(targets).some(k=>(edit||targets[k])&&saved.targets[k]!==targets[k]))
       return reject("glossary_write_unconfirmed");
-    return Object.assign(reply,{ok:true,mode:mode,term:saved});
+    if(candidateIndex){
+      candidateSheet.getRange(candidateIndex,9,1,3).setValues([["已確認",soulkeyNextNow_(),soulkeyNextSheetLiteral_(name)]]);
+      SpreadsheetApp.flush();
+      if(candidateSheet.getRange(candidateIndex,9).getValue()!=="已確認")return reject("candidate_write_unconfirmed");
+    }
+    return Object.assign(reply,{ok:true,mode:mode,term:saved,candidate_id:candidateId});
   }catch(e){return reject("glossary_write_unconfirmed");}
   finally{lock.releaseLock();}
 }

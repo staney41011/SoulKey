@@ -633,6 +633,11 @@
             </table>
           </div>
         </div>
+        <div class="panel">
+          <div class="panel-head"><div><p class="eyebrow">TERM CANDIDATES</p><h3>待確認道場名詞</h3></div><button class="ghost" id="refresh-term-candidates" type="button">重新整理</button></div>
+          <p class="muted block-copy" id="term-candidates-state" role="status">候選是 AI 建議，不會自動加入詞庫或阻擋課程。</p>
+          <div class="term-table-wrap"><table><thead><tr><th>建議詞</th><th>課程／原音位置</th><th>原始辨識短摘</th><th>同版出現</th><th>處理</th></tr></thead><tbody id="term-candidate-body"></tbody></table></div>
+        </div>
       </section>
 
       <section class="view" id="view-knowledge">
@@ -967,8 +972,15 @@
       <label>類別<select id="term-category"><option>宗教術語</option><option>仙佛／聖賢</option><option>道場稱謂</option><option>佛規禮節</option><option>經典／訓文</option><option>台語俗諺</option><option>歷史典故</option><option>其他</option></select></label>
       <label>English<input id="term-en" maxlength="180" placeholder="人工確認後的英文譯法"></label>
       <label>常見誤辨／別名<input id="term-aliases" maxlength="300" placeholder="以逗號分隔"></label>
+      <details><summary>其他語言譯名（選填）</summary>
+        <label>Español<input id="term-es" maxlength="180"></label>
+        <label>ไทย<input id="term-th" maxlength="180"></label>
+        <label>Bahasa Indonesia<input id="term-id" maxlength="180"></label>
+        <label>Tiếng Việt<input id="term-vi" maxlength="180"></label>
+        <label>ភាសាខ្មែរ<input id="term-km" maxlength="180"></label>
+      </details>
       <label>說明<textarea id="term-description" maxlength="500" rows="3" placeholder="語境、出處或判斷方式"></textarea></label>
-      <div class="dialog-actions"><button value="cancel" formnovalidate class="ghost">取消</button><button id="save-term" value="default" class="primary">儲存</button></div>
+      <div class="dialog-actions"><button value="cancel" formnovalidate class="ghost">取消</button><button id="save-term" value="default" class="primary">儲存並確認</button></div>
     </form>
   </dialog>
 
@@ -976,7 +988,7 @@
   <script src="./tts-share-message.js?v=20261219-p266-draft-share"></script>
   <script src="./language-delivery.js?v=20261020-review-preview-v2"></script>
   <script src="./native-pipeline.js?v=20261225-english-source"></script>
-  <script src="./app-20260923-48.js?v=20261225-english-source"></script>
+  <script src="./app-20260923-48.js?v=20261226-glossary-candidates"></script>
 </body>
 </html>
 

@@ -605,8 +605,13 @@ def parse_glossary_rows(rows):
         zh = str(row[0] or "").strip()
         if not zh:
             continue
+        note = str(row[9] or "").strip()
+        alias_line = re.search(r"(?:^|\n)別名：([^\n]*)", note)
+        aliases = [x.strip() for x in re.split(r"[,，、；;]", alias_line.group(1))
+                   if len(x.strip()) >= 2][:20] if alias_line else []
         result.append({
             "zh": zh,
+            "aliases": aliases,
             "category": str(row[1] or "").strip(),
             "description": str(row[2] or "").strip(),
             "en": str(row[3] or "").strip(),
@@ -644,6 +649,10 @@ def relevant_glossary(glossary, source_text, target_code, limit=80):
             score += 4
         if en and en.lower() in haystack:
             score += 4
+        # Confirmed contextual aliases are evidence for proofreading only;
+        # they are never global replacements or triggers for foreign-language QA.
+        if target_code is None and any(a.lower() in haystack for a in item.get("aliases", [])):
+            score += 3
         if score:
             if item.get("locked"):
                 score += 1
@@ -671,6 +680,8 @@ def glossary_prompt(items, target_code=None):
                 f"- {item.get('zh','')} [{lock}]"
                 + (f"｜{item.get('description','')}" if item.get("description") else "")
                 + (f"｜常見英文：{item.get('en','')}" if item.get("en") else "")
+                + ("｜可能誤辨／別名（須依語境判斷，不可無條件替換）：" + "、".join(item["aliases"])
+                   if item.get("aliases") else "")
             )
     return "\n".join(lines) or "(no matching glossary entries)"
 

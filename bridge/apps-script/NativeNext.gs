@@ -407,6 +407,44 @@ function soulkeyNextCurrentRows_(source,rows){
 function skP266DraftAudioSprint_(task){
   return /^P266-L(?:01|03|04)$/.test(String(task||""));
 }
+// Only confirmed glossary translations are eligible for an exact marker
+// substitution. No guessing, aliases, partial-word match, or unresolved conflict.
+// A provider that changes markers produces no usable masked result.
+function skTermMaskTranslation_(source,language,terms,tag){
+  const mappings=new Map();
+  for(const t of terms||[]){
+    const en=String(t.english||"").trim(),target=String((t.target||{})[language]||"").trim();
+    if(!t.locked||en.length<3||!target)continue;
+    const key=en.toLowerCase();
+    if(mappings.has(key)&&mappings.get(key)!==target)mappings.set(key,null);
+    else if(!mappings.has(key))mappings.set(key,target);
+  }
+  const keys=Array.from(mappings).filter(x=>x[1]).map(x=>x[0]).sort((a,b)=>b.length-a.length);
+  if(!keys.length||String(source).includes(tag))return null;
+  const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  const patterns=keys.map(escape);
+  const rx=new RegExp("(?<![\\p{L}\\p{N}])(?:"+patterns.join("|")+")(?![\\p{L}\\p{N}])","giu");
+  const replacements=[];
+  const text=String(source).replace(rx,hit=>{
+    const target=mappings.get(hit.toLowerCase());
+    if(!target)return hit;
+    const marker="["+tag+String(replacements.length).padStart(4,"0")+"]";
+    replacements.push({marker,target});
+    return marker;
+  });
+  return replacements.length?{text,replacements,tag}:null;
+}
+function skTermRestoreTranslation_(result,masked){
+  let text=String(result||"");
+  for(const x of masked.replacements){
+    if(text.split(x.marker).length!==2)return null;
+  }
+  // No provider-added or mutated opaque marker can appear in the result.
+  const leftover=masked.replacements.reduce((v,x)=>v.replace(x.marker,""),text);
+  if(leftover.includes(masked.tag))return null;
+  for(const x of masked.replacements)text=text.replace(x.marker,()=>x.target);
+  return text.trim();
+}
 function soulkeyNextTranslateGroup_(texts,lang){
   if(texts.length===1)return [String(LanguageApp.translate(texts[0],"en",lang)||"").trim()];
   const tag="ZXQ"+Utilities.getUuid().replace(/-/g,"").slice(0,10).toUpperCase()+"QXZ";
@@ -461,6 +499,8 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
     const rows=tab.getLastRow()>1?
       tab.getRange(2,1,tab.getLastRow()-1,25).getValues():[];
     let translated=0,failed=0,requests=0;
+    // Snapshot once per tick, never alter existing translated segments.
+    let confirmedTerms=[];try{confirmedTerms=skNQTerms_();}catch(_){/* QA remains the exact glossary gate. */}
     // Finish one language across all segments before moving to the next.
     // Previous row-first traversal translated ~half of ALL 15 languages but
     // produced ZERO complete DRAFT files, blocking every official MP3.
@@ -540,8 +580,21 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
             }
           }
         }
-        const result=String(grouped[k]||LanguageApp.translate(String(row[4]),
-          "en",lang)||"").trim();
+        let result=grouped[k]||"";
+        if(!result&&!sprint&&confirmedTerms.length&&Number((task.match(/^P(\d+)-/)||[])[1])>=267){
+          const tag="ZXQG"+Utilities.getUuid().replace(/-/g,"").slice(0,12).toUpperCase()+"QXZ";
+          const masked=skTermMaskTranslation_(String(row[4]),lang,confirmedTerms,tag);
+          if(masked){
+            result=skTermRestoreTranslation_(LanguageApp.translate(masked.text,"en",lang),masked)||"";
+            if(!result){
+              // Fallback consumes a separately recorded request. End this
+              // tick instead of exceeding the quota. Semantic QA still validates.
+              if(quota.used>=SK_NEXT_DAILY_LIMIT)throw new Error("translation_quota_reached");
+              requests++;quota.used++;quota.props.setProperty("SOULKEY_NEXT_SHEETS_USED",String(quota.used));
+            }
+          }
+        }
+        result=String(result||LanguageApp.translate(String(row[4]),"en",lang)||"").trim();
         if(result.length<2)throw new Error("empty_translation");
         row[6+langIndex]=result;
         translated++;changed=true;
@@ -1106,6 +1159,7 @@ function skAutoEnglishLane_(t,props){
     if(!proof||receipt.source_file_id!==cachedFileId_(f.transcript,"segments.json")||
        zh.source_revision!==proof.source_revision||sha!==proof.polished_revision||
        zh.polished_revision!==sha)return null;
+    try{skTermCollectReport_(t.id,receipt);}catch(e){Logger.log("[GLOSSARY] candidate collection deferred");}
     if(!t.zh_review){
       const sheet=getSheetByName_(TASK_SHEET_NAME),row=taskInfo_(t.id).row;
       if(sheet.getRange(row,1).getValue()!==t.id||sheet.getRange(row,9).getValue())return null;

@@ -17,6 +17,7 @@ const context=vm.createContext({PropertiesService:{getScriptProperties:()=>props
   readTasks_:()=>[t],lessonFolders_:()=>({translation:files,transcript:f}),
   readJsonFile_:(folder,n)=>(folder===f?data:files)[n],
   cachedFileId_:(folder,n)=>(folder===f?data:files)[n]?(n==="segments.json"?"raw-id":n):null,
+  skTermCollectReport_:()=>{throw Error("candidate storage unavailable");},Logger:{log(){}},
   soulkeyHasActiveEnglish_:()=>false,taskInfo_:()=>({row:2}),nowText_:()=>"now",
   chineseReviewCacheRevisionKey_:()=>"rev",getSheetByName_:()=>({getRange:(_,n)=>({
     getValue:()=>n===1?t.id:t.zh_review,setValue:v=>t.zh_review=v,setValues:()=>{}})}),

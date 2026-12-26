@@ -884,10 +884,17 @@ function doPost(e) {
       return postMessage_({source:"soulkey-bridge",type:"native_manual_review_result",
         ok:false,error:"foreign_language_review_is_automated"});
     }
+    if(action==="glossary_candidate_dismiss"){
+      const id=String(e.parameter.candidate_id||"");
+      return postMessage_(Object.assign({source:"soulkey-bridge",type:"glossary_candidate_dismissed",candidate_id:id},skTermCandidateDismiss_(id)));
+    }
     if (action === "glossary_upsert") {
       const term=soulkeyStudioGlossaryUpsert_({
         request_id:String(e.parameter.request_id||""),
         confirm_english:String(e.parameter.confirm_english||"")==="true",
+        candidate_id:String(e.parameter.candidate_id||""),
+        edit_existing:String(e.parameter.edit_existing||"")==="true",
+        expected:String(e.parameter.expected||""),targets:String(e.parameter.targets||""),
         aliases:String(e.parameter.aliases||""),
         name:String((e&&e.parameter&&e.parameter.name)||""),
         en:String((e&&e.parameter&&e.parameter.en)||""),
@@ -1149,8 +1156,10 @@ function bridgeRequest(request) {
       return soulkeyStudioCurrentPeriod_();
     }
     if (action === "glossary_list") {
+      let candidates=[],candidate_error="";
+      try{candidates=skTermCandidateList_();}catch(_){candidate_error="candidate_list_unavailable";}
       return {source:"soulkey-bridge",type:"glossary_list",ok:true,
-        terms:soulkeyStudioGlossaryRows_()};
+        terms:soulkeyStudioGlossaryRows_(),candidates,candidate_error};
     }
 
     if (action === "status_health") {

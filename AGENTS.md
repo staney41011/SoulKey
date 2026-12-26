@@ -10,6 +10,11 @@
 4. **有成品就只補匯入。** 配音完成、Drive 收到成品、網站可分享是三個不同狀態。漏通知或暫時匯入失敗由協調器按課程、語言與精確成品版本重試匯入；不得因漏通知重派配音、以舊版代替，或覆寫原始檔。超出重試範圍要留可追查的階段與錯誤；以當期缺件為範圍處理，保留已驗證的可用成果。
 5. **以學員端驗收，不以工作成功代替。** 逐堂逐語言確認 Drive 檔案存在且非空、版本相符、分享權限符合原先授權，網站「分享訊息」要含相符可開啟的連結，並驗證可複製或有選取文字備援。開課前以課表所列時間檢核，交代「已驗收」、「初譯可用」、「缺件／卡關」與實際份數。只有網站端可用才算交付；稽核日誌、公共 GitHub 不放原片、逐字稿、私人連結或憑證。
 
+## 道場專有名詞庫（2026-12-26 使用者確認）
+- 中文定稿按鈕可能只是允許流程繼續，不能據此認定逐字稿經人工校正。
+- 人工詞庫確認完全獨立：課程照當下已確認詞庫繼續，候選詞可任何時間處理，絕不為候選等待或自動覆蓋既有定稿。新詞不可直接當成標準詞。
+- 五個使用點：中文 ASR 標準詞提示、中文語意校稿上下文（別名非全域替換）、英文 CC 對照提示（不改原 CC）、其他語言初譯鎖定譯名、版本綁定的自動驗收。參見 [詞庫規格](translation-system/GLOSSARY_WORKFLOW.md)；測試成功不代表正式模型推理已成功。
+
 ## Google Apps Script deployment is part of every Bridge change
 
 The owner explicitly requires: **Never stop at a GitHub commit when changing Apps Script. Deploy the production Apps Script yourself and verify it, without asking the owner to remind you.**
