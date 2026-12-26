@@ -19,3 +19,12 @@ assert.equal(ctx.soulkeyModalQAResumeBudget_("P267").reason,"budget_pause_resume
 assert.equal(wakes,1);
 assert.equal(ctx.soulkeyModalQAResumeBudget_("P267").reason,"not_paused");
 console.log("PASS scoped QA budget pause resume, active leases protected");
+
+ctx.soulkeyNextNow_=()=>"2026-12-26 21:00:00";
+assert.equal(ctx.skModalP267Parallel_({task:"P267-L01"},[]),true);
+assert.equal(ctx.skModalP267Parallel_({task:"P267-L02"},[{task:"P267-L01"}]),true);
+assert.equal(ctx.skModalP267Parallel_({task:"P267-L02"},[{task:"P266-L01"}]),false);
+assert.equal(ctx.skModalP267Parallel_({task:"P268-L01"},[]),false);
+ctx.soulkeyNextNow_=()=>"2027-01-01 00:00:00";
+assert.equal(ctx.skModalP267Parallel_({task:"P267-L01"},[]),false);
+console.log("PASS exact period and month parallel scope");

@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [smoke, job, activate, status, sprint, audio_sprint]
+        options: [smoke, job, period_job, activate, status, sprint, audio_sprint]
         required: true
         default: smoke
       job_id:
@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ (inputs.mode == 'job' || inputs.mode == 'smoke') && 'soulkey-modal-primary-zh' || 'soulkey-modal-qa-control' }}
+  group: ${{ inputs.mode == 'period_job' && format('soulkey-modal-period-qa-{0}', inputs.job_id) || (inputs.mode == 'job' || inputs.mode == 'smoke') && 'soulkey-modal-primary-zh' || 'soulkey-modal-qa-control' }}
   queue: max
   cancel-in-progress: false
 jobs:

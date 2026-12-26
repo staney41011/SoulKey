@@ -28,6 +28,14 @@ class PeriodBudgetTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P267-L01"},smoke=True)
             summary.side_effect=OSError()
             with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P267-L01"})
+    def test_parallel_aggregate_reserve(self):
+        summary=MagicMock()
+        modal=SimpleNamespace(Workspace=SimpleNamespace(from_context=lambda:SimpleNamespace(billing=SimpleNamespace(summary=summary))))
+        with patch.dict("os.environ",{"MODE":"period_job"},clear=True),patch("modal_qa_worker.explicit_qa_scope",return_value=True):
+            summary.return_value=SimpleNamespace(metered_cost=Decimal("23.01"),billed_cost=Decimal("0"))
+            with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P267-L01"})
+            summary.return_value=SimpleNamespace(metered_cost=Decimal("22.99"),billed_cost=Decimal("0"))
+            check_qa_budget(modal,{"task_id":"P267-L02"})
     def test_only_explicit_real_job_enters_model(self):
         with patch.dict("os.environ",{},clear=True),patch("modal_qa_worker.explicit_qa_scope",return_value=True),patch("modal_qa_worker.run_model",return_value=[1]) as run:
             self.assertEqual(budgeted_model({"task_id":"P267-L01"}),([1],"modal"))

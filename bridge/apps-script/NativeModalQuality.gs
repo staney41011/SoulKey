@@ -167,6 +167,13 @@ function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
       previous_candidate:String(d.corrected_text||d.last_candidate||"").slice(0,12000)};
   });
 }
+// Current-period only; worker independently verifies scoped billing and reserves
+// headroom for both active containers. No change to approval or revision gates.
+function skModalP267Parallel_(lesson,jobs){
+  return /^P267-L0[1-4]$/.test(String(lesson.task||""))&&
+    soulkeyNextNow_().slice(0,7)==="2026-12"&&
+    jobs.every(function(x){return /^P267-L0[1-4]$/.test(x.task);});
+}
 function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   const props=PropertiesService.getScriptProperties(),now=Date.now();
   if(!skModalQAReady_())return {ok:true,reviewed:0,reason:"modal_qa_waiting_activation"};
@@ -176,7 +183,8 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   skModalQAWriteJobs_(props,jobs);
   if(jobs.some(function(x){return x.task===lesson.task&&x.lang===lang;}))
     return {ok:true,reviewed:0,reason:"modal_qa_job_active"};
-  const capacity=sprint&&jobs.every(function(x){return /^P266-L\d+$/.test(x.task);})?SK_MODAL_P266_PARALLEL:1;
+  const parallel=skModalP267Parallel_(lesson,jobs);
+  const capacity=parallel?2:sprint&&jobs.every(function(x){return /^P266-L\d+$/.test(x.task);})?SK_MODAL_P266_PARALLEL:1;
   if(jobs.length>=capacity)return {ok:true,reviewed:0,reason:"modal_qa_capacity_full"};
   if(sprint&&Number((old.modal_job||{}).retry_after_ms||0)>now)return null;
   const decisions=old.decisions||{};
@@ -200,7 +208,7 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   try{
     const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
     if(!token)throw Error("github_token_missing");
-    sent=dispatchWorkflow_(token,SK_MODAL_QA_WORKFLOW,{mode:"job",job_id:job.job_id});
+    sent=dispatchWorkflow_(token,SK_MODAL_QA_WORKFLOW,{mode:parallel?"period_job":"job",job_id:job.job_id});
     // A network failure may be ambiguous: preserve lease until expiration to
     // avoid a duplicate GPU dispatch. Definitive rejection is safe to retry later.
     if(!sent.ok){

@@ -137,3 +137,20 @@ assert.equal(ctx.skModalQAWorker_("modal_qa_fail",{job_id:active[0].job_id,error
 assert.equal(ctx.skModalQAWorker_("modal_qa_claim",{job_id:active[1].job_id}).ok,true);
 assert.equal(ctx.skModalQAReadJobs_(props).length,1);
 console.log("PASS isolated Modal QA, bounded parallel lanes, legacy approval preservation, no second review, C best of two, distinct fallback scope, stale rejection");
+
+// P267 December urgency uses at most two jobs, each with its own lease.
+delete properties.SOULKEY_MODAL_QA_ACTIVE_V1;
+delete properties.SOULKEY_MODAL_QA_PAUSE_UNTIL_V1;
+ctx.soulkeyNextNow_=()=>"2026-12-26 21:00:00";
+const p267={...lesson,task:"P267-L01",period:267};
+const review267={key:"k",terms:[]},a267=ctx.skNQRisks_(p267,draft.draft,"es",[]);
+const modes=[];
+ctx.dispatchWorkflow_=(_,workflow,inputs)=>{modes.push(inputs.mode);return {ok:true};};
+const queue267=lang=>ctx.skModalQADispatch_(p267,lang,draft,{decisions:{}},review267,a267);
+assert.equal(queue267("es").reason,"modal_qa_dispatched");
+assert.equal(queue267("id").reason,"modal_qa_dispatched");
+assert.equal(queue267("km").reason,"modal_qa_capacity_full");
+assert.equal(queue267("es").reason,"modal_qa_job_active");
+assert.deepEqual(modes,["period_job","period_job"]);
+assert.equal(ctx.skModalQAReadJobs_(props).length,2);
+console.log("PASS P267 two-lane deadline cap and same-lane duplicate protection");

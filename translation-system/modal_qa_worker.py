@@ -210,11 +210,13 @@ def check_qa_budget(modal, req, *, smoke=False):
         raise RuntimeError("modal_budget_guard_stop")
     # Per-period approval removes only the unverified hard-cap assertion.
     # Keep the conservative metered ceiling, zero actual billing, 2 USD reserve,
-    # and serialized production workflow. Fail closed if billing cannot be read.
+    # and a conservative 4 USD reserve for two scoped parallel jobs.
+    # Fail closed if billing cannot be read.
     try:
         summary = modal.Workspace.from_context().billing.summary()
         used, billed = Decimal(str(summary.metered_cost)), Decimal(str(summary.billed_cost))
-        if not used.is_finite() or not billed.is_finite() or used < 0 or billed != 0 or used + Decimal("2") > Decimal("27"):
+        reserve=Decimal("4") if os.environ.get("MODE")=="period_job" else Decimal("2")
+        if not used.is_finite() or not billed.is_finite() or used < 0 or billed != 0 or used + reserve > Decimal("27"):
             raise ValueError()
     except Exception:
         raise RuntimeError("modal_budget_guard_stop") from None
@@ -298,7 +300,7 @@ def sprint_audio():
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--mode",choices=["smoke","job","activate","status","sprint","audio_sprint"],required=True)
+    parser.add_argument("--mode",choices=["smoke","job","period_job","activate","status","sprint","audio_sprint"],required=True)
     parser.add_argument("--job-id",default="")
     args=parser.parse_args()
     try:
@@ -342,7 +344,10 @@ def main():
                 print("MODAL_QA_SCHEDULER "+json.dumps(summary),flush=True)
             return
         req=validate_request(smoke_request() if args.mode=="smoke" else bridge("modal_qa_claim",args.job_id)["request"])
-        if args.mode=="job" and req["job_id"]!=args.job_id:raise RuntimeError("job_identity_mismatch")
+        if args.mode in {"job","period_job"} and req["job_id"]!=args.job_id:raise RuntimeError("job_identity_mismatch")
+        if args.mode=="period_job":
+            if not explicit_qa_scope(req):raise RuntimeError("modal_budget_guard_stop")
+            os.environ["MODE"]="period_job"
         rows,provider=budgeted_model(req,smoke=args.mode=="smoke")
         if not rows:raise RuntimeError("modal_qa_no_valid_results")
         if args.mode=="smoke":
@@ -365,7 +370,7 @@ def main():
         allowed={"modal_budget_guard_stop","free_gemma_unavailable","modal_api_missing","modal_credentials_not_configured",
                  "modal_qa_no_valid_results","model_unavailable","model_timeout","smoke_quality_failed","bridge_busy","bridge_unavailable","bridge_auth_missing","bridge_rejected"}
         safe=code if code in allowed else "modal_qa_worker_failed"
-        if args.mode=="job":
+        if args.mode in {"job","period_job"}:
             try:bridge("modal_qa_fail",args.job_id,error=safe)
             except Exception:pass
         # Never output exception bodies or private model output.
