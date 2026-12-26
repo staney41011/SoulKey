@@ -166,3 +166,21 @@ const groupedDecision=ctx.skModalQADecision_({}, {...groupedNumber,target:"El pe
  {grade:"A",reason:"Same value",corrected_text:"",draft_score:98,candidate_score:98},0);
 assert.equal(groupedDecision.grade,"A");
 console.log("PASS locale-aware exact integer grouping, wrong/extra numbers remain rejected");
+
+
+const kmNum={source:"There are 40 people.",language:"km",glossary:[]};
+assert.equal(ctx.skModalQACandidateValid_(kmNum,"\u1798\u17b6\u1793\u1798\u1793\u17bb\u179f\u17d2\u179f \u17e4\u17e0 \u1793\u17b6\u1780\u17cb\u17d4"),true);
+assert.equal(ctx.skModalQACandidateValid_(kmNum,"\u1798\u17b6\u1793\u1798\u1793\u17bb\u179f\u17d2\u179f \u17e4\u17e1 \u1793\u17b6\u1780\u17cb\u17d4"),false);
+const thNum={source:"The store is 7-Eleven.",language:"th",glossary:[]};
+assert.equal(ctx.skModalQACandidateValid_(thNum,"\u0e23\u0e49\u0e32\u0e19\u0e40\u0e0b\u0e40\u0e27\u0e48\u0e19\u0e2d\u0e35\u0e40\u0e25\u0e1f\u0e40\u0e27\u0e48\u0e19"),true);
+assert.equal(ctx.skModalQACandidateValid_(thNum,"\u0e23\u0e49\u0e32\u0e19\u0e40\u0e0b\u0e40\u0e27\u0e48\u0e19\u0e2d\u0e35\u0e40\u0e25\u0e1f\u0e40\u0e27\u0e48\u0e19 8"),false);
+assert.equal(ctx.skModalQACandidateValid_({...thNum,source:"The store closes at 7."},"\u0e23\u0e49\u0e32\u0e19\u0e40\u0e0b\u0e40\u0e27\u0e48\u0e19\u0e2d\u0e35\u0e40\u0e25\u0e1f\u0e40\u0e27\u0e48\u0e19"),false);
+const ten={source:"There are ten features and ten examples.",language:"th",glossary:[]};
+assert.equal(ctx.skModalQACandidateValid_(ten,"\u0e21\u0e35 10 \u0e1b\u0e23\u0e30\u0e01\u0e32\u0e23 \u0e41\u0e25\u0e30 \u0e51\u0e50 \u0e15\u0e31\u0e27\u0e2d\u0e22\u0e48\u0e32\u0e07"),true);
+assert.equal(ctx.skModalQACandidateValid_(ten,"\u0e21\u0e35 11 \u0e1b\u0e23\u0e30\u0e01\u0e32\u0e23 \u0e41\u0e25\u0e30 10 \u0e15\u0e31\u0e27\u0e2d\u0e22\u0e48\u0e32\u0e07"),false);
+assert.equal(ctx.skModalQACandidateValid_({...ten,source:"There are ten thousand examples."},"\u0e21\u0e35 10 \u0e15\u0e31\u0e27\u0e2d\u0e22\u0e48\u0e32\u0e07"),false);
+const oldFormat={grade:"C",review_provider:"modal",review_model:"google/gemma-4-26B-A4B-it",repair_attempts:2};
+assert.equal(ctx.skModalLocaleRetry_({task:"P267-L01"},"km",{id:39,glossary:[]},oldFormat,{text:kmNum.source},{text:"\u1798\u17b6\u1793\u1798\u1793\u17bb\u179f\u17d2\u179f \u17e4\u17e0 \u1793\u17b6\u1780\u17cb\u17d4"}),true);
+assert.equal(ctx.skModalLocaleRetry_({task:"P267-L02"},"km",{id:39,glossary:[]},oldFormat,{text:kmNum.source},{text:"\u1798\u17b6\u1793\u1798\u1793\u17bb\u179f\u17d2\u179f \u17e4\u17e0 \u1793\u17b6\u1780\u17cb\u17d4"}),false);
+assert.equal(ctx.skModalLocaleRetry_({task:"P267-L01"},"km",{id:39,glossary:[]},{...oldFormat,locale_retry_v186:true},{text:kmNum.source},{text:"\u1798\u17b6\u1793\u1798\u1793\u17bb\u179f\u17d2\u179f \u17e4\u17e0 \u1793\u17b6\u1780\u17cb\u17d4"}),false);
+console.log("PASS Khmer/Thai digits, exact brand, standalone ten and one-time scoped retry");

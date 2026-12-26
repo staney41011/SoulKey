@@ -98,8 +98,18 @@ function skModalQACandidateValid_(item,text){
   // Numeric comparisons are conservative: retain every explicit Arabic
   // numeral from the authoritative source; do not silently add others.
   const nums=function(s){return (String(s||"").match(/[0-9]+(?:[.,][0-9]+)*/g)||[]).map(String).sort();};
-  const source=nums(item.source),target=nums(text);
-  if(source.length!==target.length)return false;
+  const lang=String(item.language||"");
+  let local=String(text||"");
+  // Decimal digit glyphs are the same values, not added or removed numbers.
+  if(lang==="km")local=local.replace(/[\u17e0-\u17e9]/g,c=>String(c.charCodeAt(0)-0x17e0));
+  if(lang==="th"){
+    local=local.replace(/[\u0e50-\u0e59]/g,c=>String(c.charCodeAt(0)-0x0e50));
+    // The local name of this specific brand represents the same source 7.
+    // Only normalize it when the source contains that brand.
+    if(/\b7[- ]?Eleven\b/i.test(String(item.source||"")))
+      local=local.replace(/\u0e40\u0e0b\u0e40\u0e27\u0e48\u0e19\s*\u0e2d\u0e35\u0e40\u0e25\u0e1f\u0e40\u0e27\u0e48\u0e19/g,"7-Eleven");
+  }
+  const source=nums(item.source),target=nums(local);
   // Exact matches remain valid. Only well-formed English integer grouping
   // can map to the corresponding dot grouping in explicitly known locales.
   // Never strip arbitrary punctuation or convert decimal/date fragments.
@@ -114,6 +124,12 @@ function skModalQACandidateValid_(item,text){
     const i=rest.indexOf(n.replace(/,/g,"."));
     if(i<0)return false;
     rest.splice(i,1);
+  }
+  // A Thai rendering can express a standalone English "ten" as 10.
+  // Count exact occurrences; do not guess compound numbers or allow extra digits.
+  if(rest.length&&lang==="th"&&rest.every(n=>n==="10")){
+    const standalone=String(item.source||"").match(/(?<![A-Za-z-])ten(?![A-Za-z-]|\s+(?:hundred|thousand|million|billion)\b)/gi)||[];
+    if(rest.length===standalone.length)return true;
   }
   return rest.length===0;
 }
@@ -174,6 +190,16 @@ function skModalQADecision_(prior,item,answer,now){
     last_candidate:best?best.text:String(answer.corrected_text||prior.last_candidate||"").slice(0,12000),
     next_retry_ms:now+wait*60000});
 }
+// Retry the five positively identified formatting false positives once under
+// the corrected rules, without changing any approval or unrelated cooldown.
+function skModalLocaleRetry_(lesson,lang,a,d,source,target){
+  if(!source||!target||lesson.task!=="P267-L01"||!({th:[109,140,145],km:[30,39]}[lang]||[]).includes(a.id)||
+     !d||d.grade!=="C"||d.repair_attempts!==2||d.locale_retry_v186||
+     d.review_provider!=="modal"||d.review_model!==SK_MODAL_QA_MODEL)return false;
+  const item={source:source.text,target:target.text,glossary:a.glossary,language:lang};
+  return skModalQACandidateValid_(item,item.target)||
+    (!!d.last_candidate&&skModalQACandidateValid_(item,d.last_candidate));
+}
 function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
   const en={},target={},pos={};
   lesson.segments.forEach(function(s,i){en[String(s.id)]=s;pos[String(s.id)]=i;});
@@ -181,7 +207,7 @@ function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
   const eligible=audits.filter(function(a){
     const d=decisions[String(a.id)]||{};
     return a.selected_for_ai&&!a.hard_errors.length&&!skNQDecisionApproved_(d,true)&&
-      Number(d.next_retry_ms||0)<=now;
+      (Number(d.next_retry_ms||0)<=now||skModalLocaleRetry_(lesson,lang,a,d,en[String(a.id)],target[String(a.id)]));
   });
   // First pass before repeated repairs. One difficult segment cannot starve
   // as-yet unreviewed segments of the same language.
@@ -229,6 +255,13 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   const decisions=old.decisions||{};
   const items=skModalQASelect_(lesson,lang,draft.draft,audits,decisions,now);
   if(!items.length)return null;
+  // Count the scoped exception once, prior to dispatch. Existing leases keep
+  // the retry idempotent even if notification or transport is ambiguous.
+  items.forEach(function(item){
+    const d=decisions[String(item.id)];
+    if(d&&Number(d.next_retry_ms||0)>now)
+      d.locale_retry_v186=true;
+  });
   const job={job_id:Utilities.getUuid(),task:lesson.task,lang:lang,
     revision_key:review.key,source_file_id:lesson.source_file_id,draft_file_id:draft.id,
     folder_id:lesson.folder.getId(),expires_ms:now+SK_MODAL_QA_LEASE_MS};
