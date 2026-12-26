@@ -138,6 +138,13 @@ function doPost(e) {
       if(nativeSheetsAction==="modal_qa_enable")return json_(soulkeyModalQAEnable());
       if(nativeSheetsAction==="prepare_lesson_share")return json_(skPrepareP267ViewerShare_(String(e.parameter.native_sheets_task||"")));
       if(nativeSheetsAction==="lesson_order_enable")return json_(soulkeyNextEnableSequential_(String(e.parameter.native_sheets_task||"")));
+      if(nativeSheetsAction==="p267_direct_audio_enable")return json_(soulkeyEnableP267DirectAudio_(String(e.parameter.native_sheets_task||"")));
+      if(nativeSheetsAction==="p267_direct_audio_batch"){
+        if(String(e.parameter.native_sheets_task||"")!=="P267"||!skP267DirectAudio_("P267-L01")||soulkeyNextActivePeriod_(readTasks_())!==267)
+          return json_({ok:false,stage:"native_sheets",reason:"outside_direct_audio_scope"});
+        const r=soulkeyNextAudioTick();
+        return json_({ok:!!r.ok,stage:"native_sheets",mode:"p267_direct_audio_batch",reason:r.reason||"",result:r});
+      }
       if(nativeSheetsAction==="modal_qa_refill_period")return json_(skModalQARefillPeriod_(String(e.parameter.native_sheets_task||"")));
       if(nativeSheetsAction==="modal_qa_resume_budget")return json_(soulkeyModalQAResumeBudget_(String(e.parameter.native_sheets_task||"")));
       if(nativeSheetsAction==="modal_qa_resume_paid_p267")return json_(soulkeyModalQAResumePaidP267_(String(e.parameter.native_sheets_task||"")));

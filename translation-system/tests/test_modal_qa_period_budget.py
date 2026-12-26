@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
-from modal_qa_worker import explicit_qa_scope, check_qa_budget, budgeted_model
+from modal_qa_worker import explicit_qa_scope, check_qa_budget, budgeted_model, sprint_p267_direct_audio
 
 class PeriodBudgetTest(unittest.TestCase):
     def test_exact_month_and_period(self):
@@ -52,6 +52,13 @@ class PeriodBudgetTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P268-L01"})
         with patch.dict("os.environ",env,clear=True),patch("modal_qa_worker.explicit_qa_scope",return_value=False):
             with self.assertRaisesRegex(RuntimeError,"modal_budget_guard_stop"):check_qa_budget(modal,{"task_id":"P267-L01"})
+    def test_direct_audio_sprint_no_model_calls(self):
+        with patch("modal_qa_worker.bridge",side_effect=[{"result":{"queued":2}},{"reason":"all_lessons_delivered","result":{}}]) as bridge,patch("modal_qa_worker.time.sleep") as sleep,patch("modal_qa_worker.run_model") as gpu:
+            sprint_p267_direct_audio()
+            assert bridge.call_count==2
+            assert all(c.args==("p267_direct_audio_batch","") and c.kwargs=={"task_id":"P267"} for c in bridge.call_args_list)
+            gpu.assert_not_called()
+            sleep.assert_called_once_with(40)
     def test_only_explicit_real_job_enters_model(self):
         with patch.dict("os.environ",{},clear=True),patch("modal_qa_worker.explicit_qa_scope",return_value=True),patch("modal_qa_worker.run_model",return_value=[1]) as run:
             self.assertEqual(budgeted_model({"task_id":"P267-L01"}),([1],"modal"))

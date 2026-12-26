@@ -410,6 +410,27 @@ function skP266DraftAudioSprint_(task){
 // Only confirmed glossary translations are eligible for an exact marker
 // substitution. No guessing, aliases, partial-word match, or unresolved conflict.
 // A provider that changes markers produces no usable masked result.
+// Explicit one-period user exception: directly voice complete translations.
+function skP267DirectAudio_(task){
+  return /^P267-L0[1-4]$/.test(String(task||""))&&
+    PropertiesService.getScriptProperties().getProperty("SOULKEY_P267_DIRECT_AUDIO")==="yes";
+}
+function skDirectAudioSprint_(task){
+  return skP266DraftAudioSprint_(task)||skP267DirectAudio_(task);
+}
+function soulkeyEnableP267DirectAudio_(scope){
+  const props=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
+  if(scope!=="P267")return {ok:false,stage:"native_sheets",reason:"invalid_period"};
+  if(!lock.tryLock(5000))return {ok:false,stage:"native_sheets",reason:"busy"};
+  try{
+    if(soulkeyNextActivePeriod_(readTasks_())!==267)
+      return {ok:false,stage:"native_sheets",reason:"period_not_active"};
+    props.setProperty("SOULKEY_P267_DIRECT_AUDIO","yes");
+    // No new semantic QA; existing published results remain untouched.
+    props.setProperty("SOULKEY_NEXT_COORDINATOR_PHASE","audio");
+    return {ok:true,stage:"native_sheets",mode:"p267_direct_audio_enable",reason:"p267_direct_audio_enabled"};
+  }finally{lock.releaseLock();}
+}
 function skTermMaskTranslation_(source,language,terms,tag){
   const mappings=new Map();
   for(const t of terms||[]){
@@ -703,7 +724,9 @@ function soulkeyNextSequentialFocus_(sources,props){
   const ready=new Set(sources.map(x=>x.task));
   for(const t of ordered){
     if(!ready.has(t.id))return {task:t.id,reason:"awaiting_earlier_english_final"};
-    const entries=soulkeyNextDeliveryEntries_(t.id,snapshot,plans);
+    let entries=soulkeyNextDeliveryEntries_(t.id,snapshot,plans);
+    if(!entries&&skP267DirectAudio_(t.id))
+      entries=skP267DirectDeliveryEntries_(sources.find(x=>x.task===t.id),snapshot,plans);
     if(!entries)return {task:t.id,reason:"sequential_lesson_pending"};
     // Verify the actual formal files once per exact share/revision snapshot
     // before advancing. Old or missing files never unlock the next lesson.
@@ -714,7 +737,7 @@ function soulkeyNextSequentialFocus_(sources,props){
         try{
           const f=DriveApp.getFileById(e.file.id),m=skPlaybackOwned_(f);
           if(!skPlaybackFileValid_(f)||!m||m.task!==t.id||m.lang!==e.language||
-             m.sha!==e.sha||m.review!==e.review||m.tier!=="formal"||!m.source_mp3_id||
+             m.sha!==e.sha||m.review!==e.review||m.tier!==(e.review==="not_approved"?"unverified":"formal")||!m.source_mp3_id||
              f.getName()!==e.file.name||Number(f.getSize())!==Number(e.file.size)){
             skShareInvalidate_(t.id,e.language);
             return {task:t.id,reason:"sequential_formal_file_missing"};
@@ -1016,7 +1039,7 @@ function soulkeyNextCoordinator(){
         props.setProperty(auditKey,JSON.stringify({period:verified.period,at:Date.now()}));
       let idlePolls=Number(props.getProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS")||0);
       if(productive){idlePolls=0;wakeAfter=true;
-        if(phase===0&&result&&Array.isArray(result.active_lessons)&&result.active_lessons.some(skP266DraftAudioSprint_))props.setProperty(phaseKey,"audio");
+        if(phase===0&&result&&Array.isArray(result.active_lessons)&&result.active_lessons.some(skDirectAudioSprint_))props.setProperty(phaseKey,"audio");
       }
       else if(result&&result.ok===true&&Number(result.pending_audio||0)>0&&idlePolls<3){idlePolls++;wakeAfter=true;}
       props.setProperty("SOULKEY_NEXT_AUDIO_IDLE_POLLS",String(idlePolls));

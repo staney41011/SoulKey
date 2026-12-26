@@ -241,6 +241,7 @@ function skModalP267Parallel_(lesson,jobs){
 }
 function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   const props=PropertiesService.getScriptProperties(),now=Date.now();
+  if(typeof skP267DirectAudio_==="function"&&skP267DirectAudio_(lesson.task))return {ok:true,reviewed:0,reason:"p267_direct_audio_no_ai_qa"};
   if(!skModalQAReady_())return {ok:true,reviewed:0,reason:"modal_qa_waiting_activation"};
   const sprint=Number(lesson.period)===266;
   if(Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>now)return {ok:true,reviewed:0,reason:"modal_qa_budget_or_retry_cooldown"};
@@ -311,6 +312,7 @@ function skModalQARefillPeriod_(scope){
   if(scope!=="P267"||Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))!==267||
      soulkeyNextNow_().slice(0,7)!=="2026-12"||!skModalQAReady_())
     return {ok:false,stage:"native_sheets",reason:"outside_active_period"};
+  if(typeof skP267DirectAudio_==="function"&&skP267DirectAudio_("P267-L01"))return {ok:true,stage:"native_sheets",reason:"p267_direct_audio_no_ai_qa"};
   if(Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>Date.now())
     return {ok:true,stage:"native_sheets",reason:"modal_qa_budget_or_retry_cooldown"};
   // The normal batch path takes the script lock, checks the exact source,

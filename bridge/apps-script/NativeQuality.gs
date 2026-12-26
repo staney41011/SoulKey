@@ -523,6 +523,8 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision,requiredPer
       }
     }
     if(!lessons.length)return {ok:true,reviewed:0,reason:"no_p261_english_final"};
+    if((focusTask&&skP267DirectAudio_(focusTask))||lessons.some(x=>skP267DirectAudio_(x.task)))
+      return {ok:true,reviewed:0,reason:"p267_direct_audio_no_ai_qa"};
     if((focusTask&&skP266DraftAudioSprint_(focusTask))||
        (!focusTask&&lessons.some(function(x){return skP266DraftAudioSprint_(x.task);})&&
         Math.max.apply(null,lessons.map(function(x){return Number(x.period);}))===266))

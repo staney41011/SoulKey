@@ -128,11 +128,11 @@ def bridge(action,job_id,result=None,error=None,task_id=None,lang=None):
     last_issue="bridge_unavailable"
     # Retain completed inference in the same worker while the Apps Script
     # lock is busy. The standard claim/status retries remain short.
-    delays=(0,8,16,30,45,60,90) if action=="modal_qa_submit" else (0,8,15) if action in {"tick","audio","p266_draft_audio_batch"} else (0,2,5)
+    delays=(0,8,16,30,45,60,90) if action=="modal_qa_submit" else (0,8,15) if action in {"tick","audio","p266_draft_audio_batch","p267_direct_audio_batch"} else (0,2,5)
     for delay in delays:
         if delay:time.sleep(delay)
         try:
-            with urllib.request.urlopen(urllib.request.Request(url,data=urllib.parse.urlencode(p).encode(),method="POST"),timeout=300 if action in {"tick","p266_draft_audio_batch"} else 45 if action=="modal_qa_submit" else 90) as r:
+            with urllib.request.urlopen(urllib.request.Request(url,data=urllib.parse.urlencode(p).encode(),method="POST"),timeout=300 if action in {"tick","p266_draft_audio_batch","p267_direct_audio_batch"} else 45 if action=="modal_qa_submit" else 90) as r:
                 v=json.loads(r.read())
             if v.get("ok"):return v
             if action=="audio" and v.get("reason") in {"current_source_not_ready","awaiting_current_qa"}:
@@ -317,12 +317,33 @@ def sprint_audio():
             time.sleep(5)
         time.sleep(12)
 
+def sprint_p267_direct_audio():
+    # Uses the signed, exact-period, lesson-order audio route. No Modal model,
+    # QA or translation calls. The private runner deduplicates source revisions.
+    deadline=time.monotonic()+22*60
+    for _ in range(28):
+        if time.monotonic()>=deadline:return
+        try:
+            response=bridge("p267_direct_audio_batch","",task_id="P267")
+            result=response.get("result") or {}
+            print("P267_DIRECT_AUDIO queued="+str(int(result.get("queued") or 0))+
+                  " imported="+str(int(result.get("imported") or 0))+
+                  " pending="+str(int(result.get("pending_audio") or 0)),flush=True)
+            if response.get("reason")=="all_lessons_delivered":return
+        except RuntimeError:
+            print("P267_DIRECT_AUDIO_DEFERRED",flush=True)
+        time.sleep(40)
+
+
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--mode",choices=["smoke","job","period_job","activate","status","sprint","audio_sprint"],required=True)
+    parser.add_argument("--mode",choices=["smoke","job","period_job","activate","status","sprint","audio_sprint","direct_audio_sprint"],required=True)
     parser.add_argument("--job-id",default="")
     args=parser.parse_args()
     try:
+        if args.mode=="direct_audio_sprint":
+            sprint_p267_direct_audio()
+            return
         if args.mode=="audio_sprint":
             sprint_audio()
             return

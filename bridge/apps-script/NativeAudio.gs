@@ -280,9 +280,9 @@ function skAudioSaveSource_(lesson,lang,requested){
   return created;
 }
 // Only expose a current, approved manuscript paired to the exact TTS input.
-function skAudioVerifiedSource_(lesson,lang,requested){
-  if(!requested || ["approved_english_final","approved_risk_based_not_full","approved_full_semantic","approved_modal_best_effort"]
-      .indexOf(requested.review)<0)return "";
+function skAudioVerifiedSource_(lesson,lang,requested,allowDirect){
+  if(!requested || (["approved_english_final","approved_risk_based_not_full","approved_full_semantic","approved_modal_best_effort"]
+      .indexOf(requested.review)<0&&!(allowDirect===true&&requested.review==="not_approved"&&skP267DirectAudio_(lesson.task))))return "";
   try{
     const files=lesson.folder.getFilesByName("sheets.native_tts."+lang+".source.json");
     if(!files.hasNext())return "";
@@ -491,17 +491,19 @@ function soulkeyP266ShareReadback(id){
 }
 // Data-free diagnostics and publication use exactly the same checks. A read error
 // may defer repair, but must never remove an unrelated or newer delivery.
-function skShareProof_(lesson,lang,receipt,requested,out){
+function skShareProof_(lesson,lang,receipt,requested,out,allowDirect){
   const id=lesson.task;
+  const direct=allowDirect===true&&lang!=="en"&&requested&&requested.review==="not_approved"&&skP267DirectAudio_(id);
+  const tier=direct?"unverified":"formal";
   out.review=requested?requested.review:"missing";
-  out.current_receipt=!!(requested&&skShareApprovedReview_(id,lang,requested.review)&&receipt&&
+  out.current_receipt=!!(requested&&(direct||skShareApprovedReview_(id,lang,requested.review))&&receipt&&
     receipt.status==="done"&&receipt.release_tag===requested.tag&&
     receipt.source_sha256===requested.sha&&receipt.mp3_drive_id);
   out.state=out.current_receipt?"done":requested?"no_current_receipt":"waiting_draft";
-  out.manuscript=!!(out.current_receipt&&skAudioVerifiedSource_(lesson,lang,requested));
+  out.manuscript=!!(out.current_receipt&&skAudioVerifiedSource_(lesson,lang,requested,direct));
   if(!out.manuscript)return null;
   const proof=skPlaybackReceipt_(lesson,lang);
-  out.playback=!!(proof&&proof.status==="copied"&&proof.tier==="formal"&&
+  out.playback=!!(proof&&proof.status==="copied"&&proof.tier===tier&&
     proof.source_status==="done"&&proof.sha===requested.sha&&proof.release_tag===requested.tag&&
     proof.review===requested.review&&proof.source_mp3_id===receipt.mp3_drive_id&&
     proof.dest_mp3_id&&proof.dest_mp3_id!==receipt.mp3_drive_id);
@@ -514,15 +516,39 @@ function skShareProof_(lesson,lang,receipt,requested,out){
     (!receipt.mp3_bytes||size===Number(receipt.mp3_bytes)));
   out.classroom=!!(skPlaybackFileValid_(file)&&size===copySize&&marker&&marker.task===id&&
     marker.lang===lang&&marker.tag===requested.tag&&marker.sha===requested.sha&&
-    marker.review===requested.review&&marker.tier==="formal"&&
+    marker.review===requested.review&&marker.tier===tier&&
     marker.source_mp3_id===receipt.mp3_drive_id&&file.getName()===proof.dest_filename&&
     parents.hasNext()&&parents.next().getId()===proof.classroom_folder_id);
   out.files_valid=out.source_mp3&&out.classroom;
   if(!out.files_valid)return null;
   return {task_id:id,language:lang,epoch:requested.share_epoch,sha:requested.sha,review:requested.review,
     file:{id:file.getId(),name:file.getName(),canonical_name:lang+".mp3",
-      needs_timing_review:false,audio_kind:"formal_aligned",native_verified:true,
+      needs_timing_review:false,audio_kind:direct?"draft_unverified":"formal_aligned",native_verified:!direct,
       url:file.getUrl(),size:copySize,group_key:"audio",group_label:"音檔"}};
+}
+// A distinct delivery proof for the explicit P267 direct-draft exception.
+ // This never creates a formal share-index entry or approves the translation.
+function skP267DirectEntry_(lesson,lang,terms,snapshot){
+  if(!lesson||!skP267DirectAudio_(lesson.task))return null;
+  const formal=skShareReadEntry_(lesson.task,lang,snapshot);
+  if(formal)return formal;
+  if(lang==="en")return null;
+  try{
+    const requested=skAudioPayload_(lesson,lang,terms);
+    if(!requested||requested.review!=="not_approved")return null;
+    requested.share_epoch=skShareEpoch_(lesson.task,lang);
+    return skShareProof_(lesson,lang,skAudioReceipt_(lesson,lang),requested,{},true);
+  }catch(_){return null;}
+}
+function skP267DirectDeliveryEntries_(lesson,snapshot,plans){
+  if(!lesson||!skP267DirectAudio_(lesson.task))return null;
+  const langs=soulkeyNextSelectedCodes_(lesson.task,"audio",plans),terms=skNQTerms_(),entries=[];
+  for(const lang of langs){
+    const e=skP267DirectEntry_(lesson,lang,terms,snapshot);
+    if(!e)return null;
+    entries.push(e);
+  }
+  return entries.length?entries:null;
 }
 function skSharePublish_(lesson,lang,receipt,requested){
   const id=lesson.task;
@@ -549,7 +575,10 @@ function skPrepareP267ViewerShare_(id){
     if(selected.length!==6||!["en","es","id","km","vi","th"].every(x=>selected.indexOf(x)>=0))
       return {ok:false,stage:"native_sheets",reason:"six_language_plan_required"};
     const snapshot=props.getProperties();
-    const entries=selected.map(lang=>skShareReadEntry_(id,lang,snapshot));
+    const direct=typeof skP267DirectAudio_==="function"&&skP267DirectAudio_(id);
+    const lesson=direct?soulkeyNextSources_(id,true).find(x=>x.task===id):null;
+    const terms=direct?skNQTerms_():null;
+    const entries=selected.map(lang=>direct?skP267DirectEntry_(lesson,lang,terms,snapshot):skShareReadEntry_(id,lang,snapshot));
     if(entries.some(x=>!x))return {ok:true,stage:"native_sheets",mode:"prepare_lesson_share",reason:"formal_lesson_not_complete",result:{ok:true,ready:false}};
     const folderKey="SOULKEY_P267_VIEWER_SHARE_FOLDER";
     const folderName="SoulKey P267 official viewer audio";
@@ -563,7 +592,7 @@ function skPrepareP267ViewerShare_(id){
       const lang=e.language,row=e.file,original=DriveApp.getFileById(row.id);
       const own=skPlaybackOwned_(original);
       if(!skPlaybackFileValid_(original)||!own||own.task!==id||own.lang!==lang||
-         own.sha!==e.sha||own.review!==e.review||own.tier!=="formal"||
+         own.sha!==e.sha||own.review!==e.review||own.tier!==(e.review==="not_approved"?"unverified":"formal")||
          original.getName()!==row.name||Number(original.getSize())!==Number(row.size))
         return {ok:false,stage:"native_sheets",reason:"formal_source_verification_failed"};
       const key="SOULKEY_P267_VIEWER_SHARE_"+id+"_"+lang;
@@ -591,7 +620,7 @@ function skPrepareP267ViewerShare_(id){
       if(copy.getSharingAccess()!==DriveApp.Access.ANYONE_WITH_LINK||
          copy.getSharingPermission()!==DriveApp.Permission.VIEW)
          copy.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
-      const current=skShareReadEntry_(id,lang);
+      const current=direct?skP267DirectEntry_(lesson,lang,terms,null):skShareReadEntry_(id,lang);
       if(!current||current.sha!==e.sha||current.file.id!==row.id||current.epoch!==e.epoch||
          !skPlaybackFileValid_(copy)||copy.getDescription()!==marker||
          Number(copy.getSize())!==Number(row.size)||
@@ -1028,7 +1057,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
         }
         // Explicit current-week exception: complete current DRAFTs may be
         // synthesized as unverified audio. Formal share index remains gated.
-        const draftSprint=skP266DraftAudioSprint_(lesson.task)&&lang!=="en"&&requested.review==="not_approved";
+        const draftSprint=skDirectAudioSprint_(lesson.task)&&lang!=="en"&&requested.review==="not_approved";
         if(Number(lesson.period)>=262 && lang!=="en" && !draftSprint &&
            ["approved_risk_based_not_full","approved_full_semantic","approved_modal_best_effort"].indexOf(requested.review)<0){
           Logger.log("[NEXT-AUDIO] "+lesson.task+"/"+lang+
@@ -1228,7 +1257,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
             attempts:attempts+1
           });
           dispatched++;
-          if(dispatched>=(skP266DraftAudioSprint_(lesson.task)?8:2))return {ok:true,queued:dispatched,
+          if(dispatched>=(skDirectAudioSprint_(lesson.task)?8:2))return {ok:true,queued:dispatched,
             imported:0,repaired:repaired,pending_audio:pendingAudio,task:lesson.task,lang:lang};
         }catch(e){
           Logger.log("[NEXT-AUDIO] dispatch/import "+
