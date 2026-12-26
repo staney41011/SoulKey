@@ -1192,7 +1192,185 @@ function skModalPolishRetry_(t,props){
   if(attempts>=2||(old.sha===sha&&Number(old.after||0)>Date.now()))return null;
   return {task:t.id,key:key,sha:sha,attempts:attempts,stage:"zh"};
 }
+
+// Explicit Chinese Final -> English, using the existing Apps Script LanguageApp
+// service (not Gemini/Google AI Studio or a paid model API). The human English
+// Final gate remains unchanged. Only the selected task and exact source revision
+// may be processed; never overwrite a Chinese or human English manuscript.
+function skNativeEnglishKey_(id){return "SOULKEY_NATIVE_EN_"+id;}
+function skNativeEnglishSnapshot_(id){
+  const tasks=readTasks_().filter(t=>t.id===id);
+  if(tasks.length!==1||tasks[0].english_source!=="zh_translate"||!tasks[0].course_uid)
+    throw Error("native_english_source_not_selected");
+  const t=tasks[0],f=lessonFolders_(id),zh=readJsonFile_(f.transcript,"zh-TW.final.json");
+  const fid=cachedFileId_(f.transcript,"zh-TW.final.json");
+  // Human editors can deliberately remove speech by leaving an empty row.
+  // Keep its ID/timing, but never send it to the translator or invent text.
+  const valid=zh&&Array.isArray(zh.segments)&&zh.segments.some(v=>String(v.text||"").trim())&&
+    zh.segments.every((v,i)=>v&&v.id===i&&Number.isFinite(v.start)&&Number.isFinite(v.end)&&
+      v.start>=0&&v.end>=v.start&&(!i||v.start>=zh.segments[i-1].start)&&typeof v.text==="string");
+  if(!fid||!zh||!zh.finalized_at||!valid)
+    throw Error("native_english_final_invalid");
+  return {t,f,zh,fid,sha:soulkeyNextSha_(JSON.stringify(zh.segments))};
+}
+function skNativeEnglishProtected_(s){
+  return ["en.final.json","en.review.draft.json","en.review.edits.json","en.json"]
+    .some(n=>!!cachedFileId_(s.f.translation,n))||
+    !!cachedFileId_(s.f.source,"youtube.en.json");
+}
+function skNativeEnglishQueue_(id){
+  try{
+    const p=PropertiesService.getScriptProperties();
+    if(p.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return {ok:false,error:"native_next_not_enabled"};
+    const s=skNativeEnglishSnapshot_(id),key=skNativeEnglishKey_(id);
+    if(skNativeEnglishProtected_(s))return {ok:false,error:"protected_english_review_exists"};
+    const old=p.getProperty(key);
+    if(old){
+      const q=JSON.parse(old);
+      if(q.sha===s.sha&&q.file===s.fid&&q.uid===s.t.course_uid&&q.url===s.t.url)
+        return {ok:true,duplicate:true,nonce:q.run,english_source:"zh_translate"};
+      return {ok:false,error:"native_english_pending_source_changed"};
+    }
+    const q={task:id,uid:s.t.course_uid,url:s.t.url,file:s.fid,sha:s.sha,rev:s.zh.finalized_at,
+      run:"native-en-"+Utilities.getUuid(),created:Date.now(),failures:0};
+    p.setProperty(key,JSON.stringify(q));
+    soulkeyNextWake_("explicit_native_english");
+    return {ok:true,nonce:q.run,workflow_run_id:q.run,english_source:"zh_translate",native_english:true};
+  }catch(e){return {ok:false,error:String(e.message||e).slice(0,120)};}
+}
+function skNativeEnglishMasked_(source,terms,tag){
+  const m=new Map();
+  for(const t of terms){
+    const zh=String(t.chinese||"").trim(),en=String(t.english||"").trim();
+    if(!t.locked||!zh||!en)continue;
+    if(m.has(zh)&&m.get(zh)!==en)m.set(zh,null);else if(!m.has(zh))m.set(zh,en);
+  }
+  const keys=Array.from(m.keys()).filter(k=>m.get(k)).sort((a,b)=>b.length-a.length);
+  if(!keys.length||source.includes(tag))return null;
+  const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  const rx=new RegExp(keys.map(escape).join("|"),"g"),replacements=[];
+  const text=source.replace(rx,x=>{
+    const marker="["+tag+String(replacements.length).padStart(4,"0")+"]";
+    replacements.push({marker,target:m.get(x)});return marker;
+  });
+  return replacements.length?{text,replacements,tag}:null;
+}
+function skNativeEnglishTranslate_(text,terms,quota){
+  function call(v){
+    if(quota.used>=SK_NEXT_DAILY_LIMIT)throw Error("translation_quota_reached");
+    quota.props.setProperty("SOULKEY_NEXT_SHEETS_USED",String(++quota.used));
+    return String(LanguageApp.translate(v,"zh-TW","en")||"").trim();
+  }
+  const tag="ZXQEN"+Utilities.getUuid().replace(/-/g,"").slice(0,12).toUpperCase()+"QXZ";
+  const masked=skNativeEnglishMasked_(String(text),terms,tag);
+  let output=masked?skTermRestoreTranslation_(call(masked.text),masked):call(text);
+  // The provider may corrupt a glossary placeholder. Never emit broken tags;
+  // stop visibly rather than silently violating a locked terminology entry.
+  if(!output||output.includes(tag))throw Error("native_english_empty_or_marker_mismatch");
+  return output;
+}
+function skNativeEnglishMatch_(q,s){
+  return q.task===s.t.id&&q.uid===s.t.course_uid&&q.url===s.t.url&&q.file===s.fid&&
+    q.rev===s.zh.finalized_at&&q.sha===s.sha;
+}
+function skNativeEnglishTick_(focus){
+  const p=PropertiesService.getScriptProperties();
+  if(p.getProperty("SOULKEY_NEXT_ENABLED")!=="yes")return null;
+  const id=focus||readTasks_().map(t=>t.id).find(id=>p.getProperty(skNativeEnglishKey_(id)));
+  if(!id||!p.getProperty(skNativeEnglishKey_(id)))return null;
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))return {ok:false,task:id,reason:"busy"};
+  const key=skNativeEnglishKey_(id);
+  let q,rows=[],s;
+  try{
+    const raw=p.getProperty(key);if(!raw)return null;q=JSON.parse(raw);
+    s=skNativeEnglishSnapshot_(id);
+    if(!skNativeEnglishMatch_(q,s))throw Error("native_english_source_changed");
+    const existing=readJsonFile_(s.f.translation,"en.json");
+    // A previously committed exact draft can finish its status receipt after timeout.
+    const recovered=existing&&existing.engine==="apps_script_languageapp"&&
+      existing.native_run===q.run&&existing.source_sha256===q.sha&&
+      existing.source_file_id===q.file&&Array.isArray(existing.segments)&&
+      existing.segments.length===s.zh.segments.length;
+    if(skNativeEnglishProtected_(s)&&!recovered)throw Error("protected_english_review_exists");
+    if(recovered&&["en.final.json","en.review.draft.json","en.review.edits.json"].some(n=>!!cachedFileId_(s.f.translation,n)))
+      throw Error("protected_english_review_exists");
+    const cpName="en.native.translation_checkpoint.json",cp=readJsonFile_(s.f.translation,cpName);
+    const terms=skNQTerms_(),termSha=soulkeyNextSha_(JSON.stringify(terms));
+    function validRows(a){return Array.isArray(a)&&a.length<=s.zh.segments.length&&a.every((v,i)=>{
+      const src=s.zh.segments[i];return v.id===src.id&&v.start===src.start&&v.end===src.end&&
+        typeof v.text==="string"&&Boolean(v.text.trim())===Boolean(src.text.trim());
+    });}
+    if(recovered){
+      if(!validRows(existing.segments))throw Error("native_english_draft_readback_invalid");
+      rows=existing.segments;
+    }else if(cp&&cp.task_id===id&&cp.source_sha256===q.sha&&cp.source_file_id===q.file&&
+      cp.glossary_sha256===termSha&&validRows(cp.segments))rows=cp.segments;
+    const total=s.zh.segments.length;
+    const quota=soulkeyNextQuota_(),started=Date.now();
+    function persist(){
+      const snapshot={task_id:id,source_file_id:q.file,source_sha256:q.sha,glossary_sha256:termSha,
+        segments:rows,language:"en",engine:"apps_script_languageapp"};
+      writeTextFile_(s.f.translation,cpName,JSON.stringify(snapshot),"application/json",id);
+      const saved=readJsonFile_(s.f.translation,cpName);
+      if(!saved||JSON.stringify(saved)!==JSON.stringify(snapshot))throw Error("native_english_checkpoint_readback_failed");
+    }
+    let count=0;
+    while(rows.length<total&&count<64&&Date.now()-started<40000){
+      const v=s.zh.segments[rows.length];
+      const text=v.text.trim()?skNativeEnglishTranslate_(v.text,terms,quota):"";
+      rows.push({id:v.id,start:v.start,end:v.end,text});count++;
+      if(count%8===0)persist();
+    }
+    if(count%8!==0)persist();
+    if(rows.length<total){
+      q.failures=0;p.setProperty(key,JSON.stringify(q));
+      appendExecutionStatus_(id,"en","running",q.run,Math.floor(100*rows.length/total),
+        "Native English draft "+rows.length+"/"+total,"","","","",q.sha,"");
+      return {ok:true,task:id,queued:1,reason:"native_english_checkpoint",translated:rows.length,total};
+    }
+    const fresh=skNativeEnglishSnapshot_(id);
+    if(!skNativeEnglishMatch_(q,fresh))throw Error("native_english_source_changed");
+    if(!recovered){
+      if(skNativeEnglishProtected_(fresh))throw Error("protected_english_review_exists");
+      const payload={task_id:id,language:"en",engine:"apps_script_languageapp",
+        source:"zh-TW.final.json",source_file_id:q.file,source_sha256:q.sha,zh_finalized_at:q.rev,
+        native_run:q.run,glossary_sha256:termSha,review_status:"pending_human_review",segments:rows};
+      writeTextFile_(fresh.f.translation,"en.json",JSON.stringify(payload),"application/json",id);
+      const saved=readJsonFile_(fresh.f.translation,"en.json");
+      if(!saved||JSON.stringify(saved)!==JSON.stringify(payload))throw Error("native_english_draft_readback_invalid");
+    }
+    // Do not mark human English Final. The normal bilingual editor reads en.json.
+    appendExecutionStatus_(id,"en","needs_review",q.run,100,
+      "English draft ready; human English Final required ("+total+"/"+total+")","",nowText_(),"","",q.sha,q.sha);
+    p.deleteProperty(key);
+    return {ok:true,task:id,queued:0,translated:rows.length,total,reason:"native_english_ready"};
+  }catch(e){
+    const rawReason=String(e.message||e);
+    const reason=/^(native_english_[a-z_]+|protected_english_review_exists|translation_quota_reached)$/.test(rawReason)?rawReason:"native_english_provider_or_storage_error";
+    if(q){
+      q.failures=Number(q.failures||0)+1;
+      const terminal=/source_changed|source_not_selected|final_invalid|protected_english|quota_reached/.test(reason)||q.failures>=2;
+      if(terminal){
+        appendExecutionStatus_(id,"en","error",q.run,"","Native English paused: "+reason,"",nowText_(),reason,reason,q.sha,"");
+        p.deleteProperty(key);
+      }else p.setProperty(key,JSON.stringify(q));
+      return {ok:false,task:id,reason,queued:terminal?0:1};
+    }
+    return {ok:false,task:id,reason};
+  }finally{lock.releaseLock();}
+}
+function skNativeEnglishProbe_(){
+  const quota=soulkeyNextQuota_();
+  const a=skNativeEnglishTranslate_("今天我們一起學習。",[],quota);
+  const b=skNativeEnglishTranslate_("我們學習仁義。",[{chinese:"仁義",english:"benevolence and righteousness",locked:true}],quota);
+  return {ok:/learn|study/i.test(a)&&/benevolence and righteousness/i.test(b),
+    stage:"native_sheets",mode:"english_native_probe",reason:"synthetic_only"};
+}
+
 function skAutoEnglishTick_(focus){
+  const explicit=skNativeEnglishTick_(focus);
+  if(explicit)return explicit;
   const props=PropertiesService.getScriptProperties();
   if(props.getProperty("SOULKEY_NEXT_ENABLED")!=="yes"||
      Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))<267)return null;

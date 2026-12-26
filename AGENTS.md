@@ -45,3 +45,6 @@ The owner explicitly requires: **Never stop at a GitHub commit when changing App
 - Do not change root `index.html` or `.github/workflows/update_dm.yml` for Studio changes.
 - Studio lives under `studio/`.
 - Do not expose GitHub tokens, Google OAuth tokens, API keys, or `clasp` credentials.
+
+## Explicit Chinese Final to English (2026-12-26)
+- When the owner explicitly selects Chinese-to-English, use the existing Apps Script LanguageApp native translation service (not the disabled Gemini/Google AI Studio API). Keep the exact Chinese Final revision and course identity, preserve manually emptied rows, and checkpoint only the English draft. Never overwrite Chinese, CC, or human English files. Do not infer a Chinese path from CC failure. An English draft is not English Final; human review remains required.

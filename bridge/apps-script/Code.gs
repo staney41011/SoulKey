@@ -117,6 +117,14 @@ function doPost(e) {
       // reconciliation key. Never expose the ScriptApp trigger controls publicly.
       const nativeSheetsAction=String((e&&e.parameter&&
         e.parameter.native_sheets_action)||"").trim();
+      if(nativeSheetsAction==="english_native_probe")return json_(skNativeEnglishProbe_());
+      if(nativeSheetsAction==="english_native_tick"){
+        const id=String(e.parameter.native_sheets_task||"").trim();
+        if(!/^P[0-9]+-L[0-9]+$/.test(id))return json_({ok:false,stage:"native_sheets",reason:"invalid_task"});
+        const r=skNativeEnglishTick_(id);
+        return json_({ok:!r||r.ok,stage:"native_sheets",mode:"english_native_tick",
+          reason:r?r.reason:"no_pending_native_english",result:r||{}});
+      }
       if(["activate_next","prepare_english","delivery_health"].includes(nativeSheetsAction)){
         return json_(skDeliveryControl_(nativeSheetsAction,String(e.parameter.native_sheets_task||"").trim()));
       }
@@ -860,7 +868,7 @@ function doPost(e) {
         workflow_run_id: dispatch.workflow_run_id || null,
         english_source: dispatch.english_source || "",
         html_url: dispatch.html_url || null,
-        message: "已送出 Kaggle Web Job"
+        message: dispatch.native_english ? "已送出免費原生中翻英，完成後請進行英文校稿" : "已送出 Kaggle Web Job"
       });
     }
 
@@ -3755,6 +3763,8 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
       englishSource=route.source;
       lang=route.lang;
       langs="";
+      if(englishSource==="zh_translate"&&Number((taskId.match(/^P(\d+)-/)||[])[1])>=267)
+        return skNativeEnglishQueue_(taskId);
     }
     if(stage==="batch"){
       const ids=[taskId].concat(String(langs||"").split(",").map(v=>v.trim()));

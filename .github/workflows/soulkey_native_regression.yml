@@ -32,3 +32,4 @@ jobs:
           node bridge/apps-script/test_glossary_candidates.js
           node bridge/apps-script/test_delivery_orchestration_v2.js
           node bridge/apps-script/test_auto_english_handoff.js
+          node bridge/apps-script/test_native_english_translation.js

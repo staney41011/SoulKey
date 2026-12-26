@@ -11,7 +11,7 @@ const sheet={
   }),
   appendRow:r=>rows.push(r),getLastRow:()=>rows.length
 };
-const properties=new Map(),status={},calls=[],files=new Set(),jobs=new Map();
+const properties=new Map(),status={},calls=[],nativeCalls=[],files=new Set(),jobs=new Map();
 const props={getProperty:k=>properties.get(k),setProperty:(k,v)=>properties.set(k,v),
   deleteProperty:k=>properties.delete(k)};
 let locked=false;
@@ -35,7 +35,8 @@ Object.assign(ctx,{
     assert(locked);const id="job-"+jobs.size;jobs.set(id,{task_id,stage,lang,langs});return id;
   },
   getRuntimeJob_:nonce=>jobs.get(nonce),
-  dispatchWorkflow_:(token,w,p)=>{calls.push(p);return {ok:true};}
+  dispatchWorkflow_:(token,w,p)=>{calls.push(p);return {ok:true};},
+  skNativeEnglishQueue_:id=>{assert(locked);nativeCalls.push(id);return {ok:true,nonce:"native-"+id,english_source:"zh_translate"};}
 });
 const course=i=>({id:"P999-L0"+i,period:999,lesson:"第"+i+"堂",url:"https://example.invalid/"+i});
 assert.throws(()=>ctx.upsertTasks_([course(1),{...course(2),english_source:"auto"}]));
@@ -75,13 +76,14 @@ for(const file of ["en.review.edits.json","en.review.draft.json","en.json","en.f
 }
 assert.equal(send(cc,"",change).ok,true);
 assert.equal(rows[1][26],"zh_translate");
-assert.equal(calls[2].lang,"");
+assert.deepEqual(nativeCalls,[cc.id]);
+assert.equal(calls.length,2);
 assert.ok(send(ai,"abc").ok);
-assert.equal(calls[3].lang,"");
+assert.deepEqual(nativeCalls,[cc.id,ai.id]);
 rows[2][26]="";
 rows[2][9]="完成";
 ctx.upsertTasks_([course(2)]);
 assert.equal(rows[2][26],"");
 assert.equal(rows[2][9],"完成");
-assert.equal(calls.length,4);
+assert.equal(calls.length,2);
 console.log("PASS English choice, CC pause, explicit switch, existing manuscripts and duplicate protection");
