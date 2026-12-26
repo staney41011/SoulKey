@@ -536,6 +536,74 @@ function skSharePublish_(lesson,lang,receipt,requested){
 }
 // An authenticated inspection writes nothing. Repairs restore only the derived
 // index. They never dispatch translation, synthesis or a fresh classroom copy.
+// Owner-requested share message: make separate viewer-only copies of an
+// already fully delivered lesson. Never change original/classroom permissions.
+// Signed route only, no course text or links in workflow log results.
+function skPrepareP267ViewerShare_(id){
+  if(!/^P267-L0[12]$/.test(String(id||"")))
+    return {ok:false,stage:"native_sheets",reason:"outside_share_scope"};
+  const props=PropertiesService.getScriptProperties(),lock=LockService.getUserLock();
+  if(!lock.tryLock(1500))return {ok:false,stage:"native_sheets",reason:"busy"};
+  try{
+    const selected=soulkeyNextSelectedCodes_(id,"audio");
+    if(selected.length!==6||!["en","es","id","km","vi","th"].every(x=>selected.indexOf(x)>=0))
+      return {ok:false,stage:"native_sheets",reason:"six_language_plan_required"};
+    const snapshot=props.getProperties();
+    const entries=selected.map(lang=>skShareReadEntry_(id,lang,snapshot));
+    if(entries.some(x=>!x))return {ok:true,stage:"native_sheets",mode:"prepare_lesson_share",reason:"formal_lesson_not_complete",result:{ok:true,ready:false}};
+    const folderKey="SOULKEY_P267_VIEWER_SHARE_FOLDER";
+    const folderName="SoulKey P267 official viewer audio";
+    const folderId=props.getProperty(folderKey);
+    let folder=folderId?DriveApp.getFolderById(folderId):DriveApp.createFolder(folderName);
+    if(!folder||folder.getSharingAccess()!==DriveApp.Access.PRIVATE||folder.getName()!==folderName)
+      return {ok:false,stage:"native_sheets",reason:"viewer_folder_not_private"};
+    if(!folderId)props.setProperty(folderKey,folder.getId());
+    let verified=0;
+    for(const e of entries){
+      const lang=e.language,row=e.file,original=DriveApp.getFileById(row.id);
+      const own=skPlaybackOwned_(original);
+      if(!skPlaybackFileValid_(original)||!own||own.task!==id||own.lang!==lang||
+         own.sha!==e.sha||own.review!==e.review||own.tier!=="formal"||
+         original.getName()!==row.name||Number(original.getSize())!==Number(row.size))
+        return {ok:false,stage:"native_sheets",reason:"formal_source_verification_failed"};
+      const key="SOULKEY_P267_VIEWER_SHARE_"+id+"_"+lang;
+      const marker="SoulKey-P267-VIEWER:"+id+":"+lang+":"+row.id+":"+e.sha;
+      let copy=null;
+      const cached=props.getProperty(key);
+      if(cached){
+        try{
+          const found=DriveApp.getFileById(cached);
+          if(skPlaybackFileValid_(found)&&found.getDescription()===marker&&
+             Number(found.getSize())===Number(row.size)&&found.getName()===row.name)copy=found;
+        }catch(_){}
+      }
+      if(!copy){
+        const existing=folder.getFilesByName(row.name);
+        while(existing.hasNext()){
+          const found=existing.next();
+          if(skPlaybackFileValid_(found)&&found.getDescription()===marker&&
+             Number(found.getSize())===Number(row.size)){copy=found;break;}
+        }
+      }
+      if(!copy){copy=original.makeCopy(row.name,folder);copy.setDescription(marker);}
+      // Remember the exact copy before making it public, so safe retries reuse it.
+      props.setProperty(key,copy.getId());
+      if(copy.getSharingAccess()!==DriveApp.Access.ANYONE_WITH_LINK||
+         copy.getSharingPermission()!==DriveApp.Permission.VIEW)
+         copy.setSharing(DriveApp.Access.ANYONE_WITH_LINK,DriveApp.Permission.VIEW);
+      const current=skShareReadEntry_(id,lang);
+      if(!current||current.sha!==e.sha||current.file.id!==row.id||current.epoch!==e.epoch||
+         !skPlaybackFileValid_(copy)||copy.getDescription()!==marker||
+         Number(copy.getSize())!==Number(row.size)||
+         copy.getSharingAccess()!==DriveApp.Access.ANYONE_WITH_LINK||
+         copy.getSharingPermission()!==DriveApp.Permission.VIEW)
+        return {ok:false,stage:"native_sheets",reason:"viewer_copy_unverified"};
+      verified++;
+    }
+    return {ok:true,stage:"native_sheets",mode:"prepare_lesson_share",reason:verified===6?"viewer_links_ready":"viewer_copy_partial",result:{ok:verified===6,ready:verified===6}};
+  }catch(_){return {ok:false,stage:"native_sheets",reason:"viewer_copy_deferred"};}
+  finally{lock.releaseLock();}
+}
 function skShareRepairLesson_(id,apply){
   if(!/^P\d+-L\d+$/.test(id)||!skShareModern_(id)||
     !readTasks_().some(function(t){return t.id===id&&t.en==="完成";}))
