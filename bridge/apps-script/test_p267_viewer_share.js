@@ -12,7 +12,10 @@ const ctx=vm.createContext({PropertiesService:{getScriptProperties:()=>props},Lo
  skPlaybackFileValid_:()=>valid});
 const raw=fs.readFileSync(__dirname+"/NativeAudio.gs","utf8");
 vm.runInContext(raw.slice(raw.indexOf("function skPrepareP267ViewerShare_("),raw.indexOf("function skShareRepairLesson_(")),ctx);
-assert.equal(ctx.skPrepareP267ViewerShare_("P267-L03").ok,false);
+assert.equal(ctx.skPrepareP267ViewerShare_("P267-L05").ok,false);
+assert.equal(ctx.skPrepareP267ViewerShare_("P268-L01").ok,false);
+assert.equal(ctx.skPrepareP267ViewerShare_("P267-L03").reason,"formal_lesson_not_complete");
+assert.equal(ctx.skPrepareP267ViewerShare_("P267-L04").reason,"formal_lesson_not_complete");
 assert.equal(ctx.skPrepareP267ViewerShare_(id).reason,"formal_lesson_not_complete");
 assert.equal(copies.length,0);
 complete=true;assert.equal(ctx.skPrepareP267ViewerShare_(id).reason,"viewer_links_ready");

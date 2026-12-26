@@ -566,7 +566,7 @@ function skSharePublish_(lesson,lang,receipt,requested){
 // already fully delivered lesson. Never change original/classroom permissions.
 // Signed route only, no course text or links in workflow log results.
 function skPrepareP267ViewerShare_(id){
-  if(!/^P267-L0[12]$/.test(String(id||"")))
+  if(!/^P267-L0[1-4]$/.test(String(id||"")))
     return {ok:false,stage:"native_sheets",reason:"outside_share_scope"};
   const props=PropertiesService.getScriptProperties(),lock=LockService.getUserLock();
   if(!lock.tryLock(1500))return {ok:false,stage:"native_sheets",reason:"busy"};
