@@ -48,3 +48,6 @@ The owner explicitly requires: **Never stop at a GitHub commit when changing App
 
 ## Explicit Chinese Final to English (2026-12-26)
 - When the owner explicitly selects Chinese-to-English, use the existing Apps Script LanguageApp native translation service (not the disabled Gemini/Google AI Studio API). Keep the exact Chinese Final revision and course identity, preserve manually emptied rows, and checkpoint only the English draft. Never overwrite Chinese, CC, or human English files. Do not infer a Chinese path from CC failure. An English draft is not English Final; human review remains required.
+
+## P267 temporary QA compute authorization (2026-12-26)
+- Owner explicitly requested to remove the premature budget stop for this period and allow monthly metered use over US$10. Resume P267 QA under explicit period/month authorization, serialized execution, live billing checks before compute, US$27 conservative metered ceiling with US$2 reserve and zero actual billing. This is not a claim of a verified account hard cap and does not authorize unlimited charges, paid APIs, other periods, or modifying existing Chinese or English Finals. Retire authorization at month end; future periods need a verified account cap or a fresh scoped authorization.

@@ -1,0 +1,21 @@
+"use strict";
+const fs=require("fs"),vm=require("vm"),assert=require("assert/strict");
+let propsMap=new Map([["SOULKEY_MODAL_QA_ENABLED","yes"],["SOULKEY_ACTIVE_PRODUCTION_PERIOD","267"],["SOULKEY_MODAL_QA_PAUSE_UNTIL_V1",String(Date.now()+600000)]]);
+const props={getProperty:k=>propsMap.get(k),deleteProperty:k=>propsMap.delete(k)};
+let report={task_id:"P267-L01",lang:"es",source_file_id:"source",last_error:"modal_budget_guard_stop",modal_job:{state:"deferred"}},wakes=0;
+const ctx=vm.createContext({PropertiesService:{getScriptProperties:()=>props},LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+ soulkeyNextSources_:()=>[{task:"P267-L01",source_file_id:"source",folder:"translation"}],
+ readJsonFile_:()=>report,soulkeyNextWake_:()=>{wakes++;return true;}});
+vm.runInContext(fs.readFileSync(__dirname+"/NativeModalQuality.gs","utf8"),ctx);
+assert.equal(ctx.soulkeyModalQAResumeBudget_("P266").ok,false);
+report.last_error="unrelated";
+assert.equal(ctx.soulkeyModalQAResumeBudget_("P267").ok,false);
+assert.ok(propsMap.has("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1"));
+report.last_error="modal_budget_guard_stop";
+propsMap.set("SOULKEY_MODAL_QA_ACTIVE_V1",JSON.stringify([{job_id:"active",expires_ms:Date.now()+100000}]));
+assert.equal(ctx.soulkeyModalQAResumeBudget_("P267").reason,"active_qa_job");
+propsMap.delete("SOULKEY_MODAL_QA_ACTIVE_V1");
+assert.equal(ctx.soulkeyModalQAResumeBudget_("P267").reason,"budget_pause_resumed");
+assert.equal(wakes,1);
+assert.equal(ctx.soulkeyModalQAResumeBudget_("P267").reason,"not_paused");
+console.log("PASS scoped QA budget pause resume, active leases protected");

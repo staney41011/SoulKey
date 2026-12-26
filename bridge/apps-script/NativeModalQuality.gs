@@ -21,6 +21,30 @@ function soulkeyModalQAEnable(){
   if(typeof soulkeyNextWake_==="function")soulkeyNextWake_("modal_qa_enabled");
   return {ok:true,mode:"modal_single_model_c_best_of_two_v1",enabled:true};
 }
+// Authenticated one-time budget-resume recovery. Clear only the verified
+// P267 budget stop, never remove an active lease or reopen unrelated history.
+function soulkeyModalQAResumeBudget_(scope){
+  if(scope!=="P267")return {ok:false,stage:"native_sheets",reason:"invalid_period"};
+  const props=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
+  if(!lock.tryLock(5000))return {ok:false,stage:"native_sheets",reason:"busy"};
+  try{
+    if(!skModalQAReady_()||Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))!==267)
+      return {ok:false,stage:"native_sheets",reason:"period_not_active"};
+    const paused=Number(props.getProperty(SK_MODAL_QA_PAUSE)||0);
+    if(paused<=Date.now())return {ok:true,stage:"native_sheets",mode:"modal_qa_resume_budget",reason:"not_paused"};
+    if(skModalQAReadJobs_(props).some(x=>Number(x.expires_ms)>Date.now()))
+      return {ok:false,stage:"native_sheets",reason:"active_qa_job"};
+    const source=soulkeyNextSources_("P267-L01",true).find(x=>x.task==="P267-L01");
+    const report=source&&readJsonFile_(source.folder,skModalQAReportName_("es"));
+    if(!report||report.task_id!=="P267-L01"||report.lang!=="es"||
+       report.source_file_id!==source.source_file_id||report.last_error!=="modal_budget_guard_stop"||
+       !report.modal_job||report.modal_job.state!=="deferred")
+      return {ok:false,stage:"native_sheets",reason:"budget_pause_not_verified"};
+    props.deleteProperty(SK_MODAL_QA_PAUSE);
+    soulkeyNextWake_("authorized_p267_budget_resume");
+    return {ok:true,stage:"native_sheets",mode:"modal_qa_resume_budget",reason:"budget_pause_resumed"};
+  }finally{lock.releaseLock();}
+}
 function skModalQAReadJobs_(props){
   try{
     const value=JSON.parse(props.getProperty(SK_MODAL_QA_ACTIVE)||"null");

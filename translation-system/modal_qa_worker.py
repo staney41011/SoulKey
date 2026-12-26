@@ -190,8 +190,39 @@ def free_gemma_batch(req,client=None):
         if pos+6<len(req["items"]):time.sleep(5)
     return rows
 
+def explicit_qa_scope(req, now=None):
+    """Temporary owner authorization, exact period and Taiwan calendar month.
+    Never assert a verified workspace payment cap that has not been verified.
+    """
+    from datetime import datetime, timezone, timedelta
+    now = now or datetime.now(timezone(timedelta(hours=8)))
+    match = re.fullmatch(r"(P[0-9]+)-L0[1-4]", str(req.get("task_id", "")))
+    return bool(match and os.environ.get("SOULKEY_MODAL_QA_PERIOD_AUTHORIZATION") ==
+                match.group(1) + ":" + now.strftime("%Y-%m"))
+
+
+def check_qa_budget(modal, req, *, smoke=False):
+    from decimal import Decimal
+    from modal_client import check_budget
+    if os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED") == "true":
+        return check_budget(modal)
+    if smoke or not explicit_qa_scope(req):
+        raise RuntimeError("modal_budget_guard_stop")
+    # Per-period approval removes only the unverified hard-cap assertion.
+    # Keep the conservative metered ceiling, zero actual billing, 2 USD reserve,
+    # and serialized production workflow. Fail closed if billing cannot be read.
+    try:
+        summary = modal.Workspace.from_context().billing.summary()
+        used, billed = Decimal(str(summary.metered_cost)), Decimal(str(summary.billed_cost))
+        if not used.is_finite() or not billed.is_finite() or used < 0 or billed != 0 or used + Decimal("2") > Decimal("27"):
+            raise ValueError()
+    except Exception:
+        raise RuntimeError("modal_budget_guard_stop") from None
+    print("MODAL_QA_APPROVED_PERIOD_BUDGET guard_passed", flush=True)
+
+
 def budgeted_model(req,smoke=False):
-    if os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED")!="true":
+    if os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED")!="true" and (smoke or not explicit_qa_scope(req)):
         raise RuntimeError("modal_budget_guard_stop")
     return run_model(req,smoke=smoke),"modal"
 
@@ -199,26 +230,35 @@ def budgeted_model(req,smoke=False):
 def run_model(req,smoke=False):
     import modal
     from modal_auth import configure
-    from modal_client import check_budget
     configure()
-    check_budget(modal)
+    check_qa_budget(modal,req,smoke=smoke)
     from modal_qa_compute import app, prepare_app, prepare, evaluate
-    # Detailed runtime output only for the synthetic test, never real lesson text.
     with (modal.enable_output() if smoke else nullcontext()):
         print("MODAL_QA_CACHE_APP_START",flush=True)
         with prepare_app.run():
             print("MODAL_QA_CACHE_START",flush=True)
-            check_budget(modal)
-            prepare.remote()
+            check_qa_budget(modal,req,smoke=smoke)
+            call=prepare.spawn()
+            try:
+                call.get(timeout=620)
+            except BaseException:
+                call.cancel()
+                raise
         print("MODAL_QA_CACHE_READY",flush=True)
-        check_budget(modal)
+        check_qa_budget(modal,req,smoke=smoke)
         print("MODAL_QA_GPU_APP_START",flush=True)
         with app.run():
             print("MODAL_QA_INFERENCE_START",flush=True)
-            check_budget(modal)
-            result=evaluate.remote(req)
+            check_qa_budget(modal,req,smoke=smoke)
+            call=evaluate.spawn(req)
+            try:
+                result=call.get(timeout=920)
+            except BaseException:
+                call.cancel()
+                raise
         print("MODAL_QA_INFERENCE_END",flush=True)
         return result
+
 
 def sprint_translations():
     # Dedicated bounded, authorized current-period runner. The bridge keeps
