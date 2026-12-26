@@ -464,6 +464,17 @@ function soulkeyNextTranslateGroup_(texts,lang){
   }
   return out;
 }
+// Same verified marker framing as the prior sprint, while preserving locked terms.
+function skTermTranslateGroup_(texts,lang,terms){
+  const masked=texts.map(function(text,i){
+    const tag="ZXQG"+Utilities.getUuid().replace(/-/g,"").slice(0,12).toUpperCase()+i+"QXZ";
+    return skTermMaskTranslation_(text,lang,terms,tag);
+  });
+  const values=soulkeyNextTranslateGroup_(texts.map(function(text,i){return masked[i]?masked[i].text:text;}),lang);
+  if(!values||values.length!==texts.length)return null;
+  const restored=values.map(function(text,i){return masked[i]?skTermRestoreTranslation_(text,masked[i]):text;});
+  return restored.every(function(text){return typeof text==="string"&&text.trim().length>=2;})?restored:null;
+}
 function soulkeyNextTick(focusTask,focusLang,expectedRevision){
   const tickStarted=Date.now();
   const invocationMode=typeof focusTask==="string"?"manual":"scheduled";
@@ -545,7 +556,8 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
       if(chosen)quota.props.setProperty("SOULKEY_NEXT_LAST_TASK",chosen);
     }
     const sprint=batchItems.length>0&&/^P266-L\d+$/.test(String(rows[batchItems[0].rowIndex][0]));
-    const limit=sprint?340:SK_NEXT_LIMIT_PER_TICK;
+    const fast=batchItems.length>0&&/^P267-L0[1-4]$/.test(String(rows[batchItems[0].rowIndex][0]));
+    const limit=(sprint||fast)?340:SK_NEXT_LIMIT_PER_TICK;
     const grouped={};
     for(let k=0;k<batchItems.length;k++){
       if(requests>=limit||
@@ -563,7 +575,7 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
         // Within this week's sprint, translate contiguous missing segments
         // together; count each segment against the existing daily quota.
         // Markers are verified before any text is associated with a row.
-        if(sprint&&!Object.prototype.hasOwnProperty.call(grouped,k)){
+        if((sprint||fast)&&!Object.prototype.hasOwnProperty.call(grouped,k)){
           const texts=[String(row[4])];let length=texts[0].length;
           for(let j=k+1;j<batchItems.length&&j<k+8&&requests+(j-k)<limit&&quota.used+(j-k)<SK_NEXT_DAILY_LIMIT;j++){
             const next=batchItems[j],r=rows[next.rowIndex];
@@ -571,7 +583,7 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
             texts.push(String(r[4]));length+=String(r[4]).length;
           }
           if(texts.length>1){
-            let values=null;try{values=soulkeyNextTranslateGroup_(texts,lang);}catch(_){}
+            let values=null;try{values=fast?skTermTranslateGroup_(texts,lang,confirmedTerms):soulkeyNextTranslateGroup_(texts,lang);}catch(_){}
             if(values&&values.length===texts.length)values.forEach(function(v,j){grouped[k+j]=v;});
             else{
               texts.forEach(function(_,j){grouped[k+j]=null;});

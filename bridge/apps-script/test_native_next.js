@@ -68,3 +68,10 @@ assert.deepEqual(Array.from(ctx.soulkeyNextTranslateGroup_(["First sentence.","S
 ctx.LanguageApp.translate=body=>body.replace(/\[ZXQ[A-F0-9]+QXZ01\]/,"");
 assert.equal(ctx.soulkeyNextTranslateGroup_(["First sentence.","Second sentence."],"es"),null);
 console.log("PASS native P261+ schedule, OAuth recovery, QA and marker-framed batching regression");
+
+ctx.LanguageApp.translate=body=>body;
+const terms=[{english:"benevolence",target:{es:"bondad"},locked:true}];
+assert.deepEqual(Array.from(ctx.skTermTranslateGroup_(["Practice benevolence.","Keep peace."],"es",terms)),["Practice bondad.","Keep peace."]);
+ctx.LanguageApp.translate=body=>body.replace(/\[ZXQG[A-F0-9]+0QXZ0000\]/,"");
+assert.equal(ctx.skTermTranslateGroup_(["Practice benevolence.","Keep peace."],"es",terms),null);
+console.log("PASS batched locked glossary markers and fail-closed restoration");

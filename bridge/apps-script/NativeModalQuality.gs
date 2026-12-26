@@ -151,7 +151,7 @@ function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
     return Number(!!x)-Number(!!y)||Number(x&&x.repair_attempts||0)-Number(y&&y.repair_attempts||0)||
       pos[String(a.id)]-pos[String(b.id)];
   });
-  return eligible.slice(0,Number(lesson.period)===266?SK_MODAL_QA_MAX_ITEMS:48).map(function(a){
+  return eligible.slice(0,[266,267].includes(Number(lesson.period))?SK_MODAL_QA_MAX_ITEMS:48).map(function(a){
     const key=String(a.id),d=decisions[key]||{},ix=pos[key];
     const context=[ix-1,ix+1].filter(function(i){return i>=0&&i<lesson.segments.length;}).map(function(i){
       const neighbor=lesson.segments[i];

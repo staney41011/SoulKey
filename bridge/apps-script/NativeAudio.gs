@@ -859,6 +859,17 @@ function skAudioCompletion_(task,lang,tag,nonce){
   if(result.recovery_queued)soulkeyNextWake_("audio_completion");
   return result;
 }
+// A valid preview is not terminal if its exact missing WAV asset has since arrived.
+function skAudioMissingWavReady_(receipt,requested){
+  if(!receipt||receipt.status!=="needs_review"||receipt.release_tag!==requested.tag||
+     receipt.source_sha256!==requested.sha)return false;
+  const missing=String(receipt.issue||"").match(/^wav_import_failed:release_missing_asset:(voice\.wav\.part[0-9]{3})$/);
+  if(!missing)return false;
+  try{
+    const release=skAudioRelease_(requested.tag);
+    return !!(release&&skAudioAssetByName_(release,missing[1]));
+  }catch(_){return false;}
+}
 function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedTag){
   const invocationMode=typeof focusTask==="string"?"manual":"scheduled";
   focusTask=soulkeyNextNormalizeTask_(focusTask);
@@ -977,6 +988,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
               Number(file.getSize())>0 && !file.isTrashed() &&
               (!receipt.mp3_bytes||Number(file.getSize())===Number(receipt.mp3_bytes));
           }catch(e){Logger.log("[NEXT-AUDIO] output needs restore: "+lang);}
+          if(verified&&skAudioMissingWavReady_(receipt,requested))verified=false;
           if(verified){
             // Classroom copy is a separate deliverable. Never block
             // SoulKey's original audio from being marked as generated.

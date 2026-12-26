@@ -118,3 +118,12 @@ assert.equal(ctx.skP266DraftAudioSprint_(sprintLesson.task),true);
 assert.equal(ctx.skP266DraftAudioSprint_("P267-L01"),false);
 assert.equal(sprintAudio.payload.segments[0].text,translated[0].text);
 console.log("PASS draft audio keeps semantic review unapproved");
+
+const waveReceipt={status:"needs_review",release_tag:"tag",source_sha256:"sha",issue:"wav_import_failed:release_missing_asset:voice.wav.part003"};
+const waveRequest={tag:"tag",sha:"sha"};
+ctx.skAudioRelease_=()=>({assets:[{name:"voice.wav.part003",size:123}]});
+assert.equal(ctx.skAudioMissingWavReady_(waveReceipt,waveRequest),true);
+assert.equal(ctx.skAudioMissingWavReady_(waveReceipt,{...waveRequest,sha:"changed"}),false);
+ctx.skAudioRelease_=()=>({assets:[]});
+assert.equal(ctx.skAudioMissingWavReady_(waveReceipt,waveRequest),false);
+console.log("PASS import-only WAV arrival recovery, exact revision");
