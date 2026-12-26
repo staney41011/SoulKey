@@ -1,4 +1,7 @@
 import unittest
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from gemini_engine import parse_glossary_rows, relevant_glossary, glossary_prompt
 
 class TestGlossaryAliases(unittest.TestCase):
