@@ -504,7 +504,7 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision,requiredPer
   if(!lock.tryLock(1000))return {ok:false,reason:"busy"};
   try{
     const blockers=[];
-    const lessons=soulkeyNextSources_(focusTask,true).filter(function(source){
+    let lessons=soulkeyNextSources_(focusTask,true).filter(function(source){
       if(requiredPeriod&&Number(source.period)!==Number(requiredPeriod))return false;
       return focusTask?source.task===focusTask:
         Number(source.period)>=SK_NEXT_AUTO_MIN_PERIOD;
@@ -515,6 +515,13 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision,requiredPer
       if(b.task==="P261-L02" && a.task!=="P261-L02")return 1;
       return a.task.localeCompare(b.task);
     });
+    if(!focusTask&&Number(PropertiesService.getScriptProperties().getProperty("SOULKEY_NEXT_SEQUENTIAL_FROM_PERIOD")||0)>0){
+      const order=soulkeyNextSequentialFocus_(lessons,PropertiesService.getScriptProperties());
+      if(order){
+        lessons=lessons.filter(x=>x.task===order.task);
+        if(!lessons.length)return {ok:true,reviewed:0,reason:order.reason};
+      }
+    }
     if(!lessons.length)return {ok:true,reviewed:0,reason:"no_p261_english_final"};
     if((focusTask&&skP266DraftAudioSprint_(focusTask))||
        (!focusTask&&lessons.some(function(x){return skP266DraftAudioSprint_(x.task);})&&

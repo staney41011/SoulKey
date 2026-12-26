@@ -491,10 +491,17 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
   let completed=null;
   try{
     const start=Date.now();
-    const sources=soulkeyNextSources_(focusTask,true).filter(function(item){
+    let sources=soulkeyNextSources_(focusTask,true).filter(function(item){
       return focusTask?item.task===focusTask:
         Number(item.period)>=SK_NEXT_AUTO_MIN_PERIOD;
     });
+    if(!focusTask&&Number(props.getProperty("SOULKEY_NEXT_SEQUENTIAL_FROM_PERIOD")||0)>0){
+      const order=soulkeyNextSequentialFocus_(sources,props);
+      if(order){
+        sources=sources.filter(x=>x.task===order.task);
+        if(!sources.length)return {ok:true,lessons:0,translated:0,reason:order.reason};
+      }
+    }
     if(!sources.length)return {ok:true,lessons:0,note:"Awaiting P261+ English Final"};
     if(focusLang && (!focusTask||SK_NEXT_LANGS.indexOf(focusLang)<0))
       return {ok:false,reason:"invalid_focused_translation"};
@@ -680,6 +687,56 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
 // A killed execution cannot trap the next invocation in the same phase.
 // P265 postmortem: bounded, work-conserving continuation. Keep the five-minute
 // watchdog; never create a second recurring scheduler or bypass stage locks.
+// Owner's ordered lesson delivery mode. A later lesson may not receive NEW
+// scheduled translation/QA/TTS work until every selected audio in the previous
+// lesson has a current verified formal share. Exact import callbacks remain
+// allowed for already-started assets. Never disable intake or human review.
+function soulkeyNextSequentialFocus_(sources,props){
+  const start=Number(props.getProperty("SOULKEY_NEXT_SEQUENTIAL_FROM_PERIOD")||0);
+  if(!start)return null;
+  const tasks=readTasks_(),period=soulkeyNextActivePeriod_(tasks);
+  if(period<start)return null;
+  const ordered=tasks.filter(t=>Number(t.period)===period&&/^P\d+-L\d+$/.test(String(t.id||"")))
+    .sort((a,b)=>Number(a.id.split("-L")[1])-Number(b.id.split("-L")[1]));
+  const snapshot=props.getProperties();
+  const plans=getSheetByName_(LANGUAGE_PLAN_SHEET_NAME).getDataRange().getDisplayValues();
+  const ready=new Set(sources.map(x=>x.task));
+  for(const t of ordered){
+    if(!ready.has(t.id))return {task:t.id,reason:"awaiting_earlier_english_final"};
+    const entries=soulkeyNextDeliveryEntries_(t.id,snapshot,plans);
+    if(!entries)return {task:t.id,reason:"sequential_lesson_pending"};
+    // Verify the actual formal files once per exact share/revision snapshot
+    // before advancing. Old or missing files never unlock the next lesson.
+    const key="SOULKEY_NEXT_SEQUENTIAL_VERIFIED_"+t.id;
+    const digest=soulkeyNextSha_(JSON.stringify(entries.map(e=>[e.language,e.sha,e.epoch,e.review,e.file.id,e.file.size,e.file.name])));
+    if(props.getProperty(key)!==digest){
+      for(const e of entries){
+        try{
+          const f=DriveApp.getFileById(e.file.id),m=skPlaybackOwned_(f);
+          if(!skPlaybackFileValid_(f)||!m||m.task!==t.id||m.lang!==e.language||
+             m.sha!==e.sha||m.review!==e.review||m.tier!=="formal"||!m.source_mp3_id||
+             f.getName()!==e.file.name||Number(f.getSize())!==Number(e.file.size)){
+            skShareInvalidate_(t.id,e.language);
+            return {task:t.id,reason:"sequential_formal_file_missing"};
+          }
+        }catch(_){return {task:t.id,reason:"sequential_file_verification_deferred"};}
+      }
+      props.setProperty(key,digest);
+    }
+  }
+  return {task:"",reason:"all_lessons_delivered"};
+}
+function soulkeyNextEnableSequential_(scope){
+  const props=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
+  if(scope!=="P267")return {ok:false,stage:"native_sheets",reason:"invalid_period"};
+  if(!lock.tryLock(5000))return {ok:false,stage:"native_sheets",reason:"busy"};
+  try{
+    if(soulkeyNextActivePeriod_(readTasks_())!==267)
+      return {ok:false,stage:"native_sheets",reason:"period_not_active"};
+    props.setProperty("SOULKEY_NEXT_SEQUENTIAL_FROM_PERIOD","267");
+    return {ok:true,stage:"native_sheets",mode:"lesson_order_enable",reason:"sequential_enabled"};
+  }finally{lock.releaseLock();}
+}
 function soulkeyNextDeliveryEntries_(id,snapshot,planRows){
   const audio=soulkeyNextSelectedCodes_(id,"audio",planRows);
   const texts=soulkeyNextSelectedCodes_(id,"translation",planRows);

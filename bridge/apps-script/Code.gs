@@ -136,6 +136,7 @@ function doPost(e) {
         return json_(Object.assign({stage:"p266_draft_audio_batch",task_id:task},output));
       }
       if(nativeSheetsAction==="modal_qa_enable")return json_(soulkeyModalQAEnable());
+      if(nativeSheetsAction==="lesson_order_enable")return json_(soulkeyNextEnableSequential_(String(e.parameter.native_sheets_task||"")));
       if(nativeSheetsAction==="modal_qa_refill_period")return json_(skModalQARefillPeriod_(String(e.parameter.native_sheets_task||"")));
       if(nativeSheetsAction==="modal_qa_resume_budget")return json_(soulkeyModalQAResumeBudget_(String(e.parameter.native_sheets_task||"")));
       if(nativeSheetsAction==="modal_qa_resume_paid_p267")return json_(soulkeyModalQAResumePaidP267_(String(e.parameter.native_sheets_task||"")));

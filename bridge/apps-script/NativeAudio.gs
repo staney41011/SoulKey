@@ -890,7 +890,7 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
   }
   let runError=null;
   try{
-    const sources=soulkeyNextSources_(focusTask,true).filter(function(source){
+    let sources=soulkeyNextSources_(focusTask,true).filter(function(source){
       return focusTask?source.task===focusTask:
         Number(source.period)>=SK_NEXT_AUTO_MIN_PERIOD;
     }).sort(function(a,b){
@@ -900,6 +900,13 @@ function soulkeyNextAudioTick(focusTask,focusLanguage,expectedRevision,expectedT
       if(b.task==="P261-L02" && a.task!=="P261-L02")return 1;
       return a.task.localeCompare(b.task);
     });
+    if(!focusTask&&!expectedTag&&Number(PropertiesService.getScriptProperties().getProperty("SOULKEY_NEXT_SEQUENTIAL_FROM_PERIOD")||0)>0){
+      const order=soulkeyNextSequentialFocus_(sources,PropertiesService.getScriptProperties());
+      if(order){
+        sources=sources.filter(x=>x.task===order.task);
+        if(!sources.length)return {ok:true,queued:0,imported:0,reason:order.reason};
+      }
+    }
     if(!sources.length)
       return {ok:true,queued:0,imported:0,reason:"no_p261_english_final"};
     if(expectedRevision && (sources.length!==1 ||
