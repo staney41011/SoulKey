@@ -154,3 +154,15 @@ assert.equal(queue267("es").reason,"modal_qa_job_active");
 assert.deepEqual(modes,["period_job","period_job"]);
 assert.equal(ctx.skModalQAReadJobs_(props).length,2);
 console.log("PASS P267 two-lane deadline cap and same-lane duplicate protection");
+
+const groupedNumber={source:"The period lasted 60,000 years.",language:"es",glossary:[]};
+assert.equal(ctx.skModalQACandidateValid_(groupedNumber,"El periodo duro 60.000 anos."),true);
+assert.equal(ctx.skModalQACandidateValid_(groupedNumber,"El periodo duro 60.001 anos."),false);
+assert.equal(ctx.skModalQACandidateValid_(groupedNumber,"El periodo duro 60.00 anos."),false);
+assert.equal(ctx.skModalQACandidateValid_(groupedNumber,"El periodo duro 60.000 anos y 1 dia."),false);
+assert.equal(ctx.skModalQACandidateValid_({...groupedNumber,language:"th"},"El periodo duro 60.000 anos."),false);
+assert.equal(ctx.skModalQACandidateValid_({...groupedNumber,source:"The value is 6.000."},"El valor es 6,000."),false);
+const groupedDecision=ctx.skModalQADecision_({}, {...groupedNumber,target:"El periodo duro 60.000 anos."},
+ {grade:"A",reason:"Same value",corrected_text:"",draft_score:98,candidate_score:98},0);
+assert.equal(groupedDecision.grade,"A");
+console.log("PASS locale-aware exact integer grouping, wrong/extra numbers remain rejected");

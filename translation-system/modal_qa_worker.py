@@ -365,6 +365,14 @@ def main():
             result={"job_id":req["job_id"],"revision_key":req["revision_key"],"model":MODEL,"provider":provider,"items":rows}
             bridge("modal_qa_submit",args.job_id,result=result)
         print("MODAL_QA_SUCCESS valid_items="+str(len(rows)),flush=True)
+        if args.mode=="period_job":
+            # The QA receipt is already applied. Best-effort refill must not
+            # turn a successful result into a failed job or replay inference.
+            try:
+                refill=bridge("modal_qa_refill_period","",task_id="P267")
+                print("MODAL_QA_REFILL "+("queued" if (refill.get("result") or {}).get("queued") else "no_queue"),flush=True)
+            except Exception:
+                print("MODAL_QA_REFILL_DEFERRED scheduler_fallback",flush=True)
     except Exception as exc:
         code=str(exc)
         allowed={"modal_budget_guard_stop","free_gemma_unavailable","modal_api_missing","modal_credentials_not_configured",

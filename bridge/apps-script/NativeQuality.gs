@@ -300,7 +300,7 @@ function skNQReportApproved_(lesson,report){
     const a=map[String(s.id)],d=decisions[String(s.id)]||{};
     return a&&a.selected_for_ai&&Array.isArray(a.hard_errors)&&!a.hard_errors.length&&
       skNQDecisionApproved_(d,true)&&
-      (!["B_auto","C_fallback"].includes(d.grade)||skModalQACandidateValid_({source:s.text,glossary:a.glossary},d.corrected_text));
+      (!["B_auto","C_fallback"].includes(d.grade)||skModalQACandidateValid_({source:s.text,glossary:a.glossary,language:report.lang},d.corrected_text));
   });
 }
 function skNQSummary_(audits,decisions,fullReview){
@@ -496,7 +496,7 @@ function skNQRepairDecision_(last,item,answer,mode,now){
     last_candidate:String(last.corrected_text||last.last_candidate||"").slice(0,12000),
     repair_attempts:count,next_retry_ms:now+(count>=4?0:Math.min(30,Math.max(1,count)*2)*60000)});
 }
-function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
+function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision,requiredPeriod){
   if(PropertiesService.getScriptProperties()
       .getProperty("SOULKEY_NEXT_ENABLED")!=="yes")
     return {ok:false,reason:"native_next_not_enabled"};
@@ -505,6 +505,7 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
   try{
     const blockers=[];
     const lessons=soulkeyNextSources_(focusTask,true).filter(function(source){
+      if(requiredPeriod&&Number(source.period)!==Number(requiredPeriod))return false;
       return focusTask?source.task===focusTask:
         Number(source.period)>=SK_NEXT_AUTO_MIN_PERIOD;
     }).sort(function(a,b){

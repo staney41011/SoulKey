@@ -73,10 +73,23 @@ function skModalQACandidateValid_(item,text){
   // numeral from the authoritative source; do not silently add others.
   const nums=function(s){return (String(s||"").match(/[0-9]+(?:[.,][0-9]+)*/g)||[]).map(String).sort();};
   const source=nums(item.source),target=nums(text);
-  if(source.length||target.length){
-    if(JSON.stringify(source)!==JSON.stringify(target))return false;
+  if(source.length!==target.length)return false;
+  // Exact matches remain valid. Only well-formed English integer grouping
+  // can map to the corresponding dot grouping in explicitly known locales.
+  // Never strip arbitrary punctuation or convert decimal/date fragments.
+  const rest=target.slice(),missing=[];
+  for(const n of source){
+    const i=rest.indexOf(n);
+    if(i>=0)rest.splice(i,1);else missing.push(n);
   }
-  return true;
+  if(missing.length&&!["es","id","vi"].includes(String(item.language||"")))return false;
+  for(const n of missing){
+    if(!/^[1-9][0-9]{0,2}(?:,[0-9]{3})+$/.test(n))return false;
+    const i=rest.indexOf(n.replace(/,/g,"."));
+    if(i<0)return false;
+    rest.splice(i,1);
+  }
+  return rest.length===0;
 }
 // Scores belong to the exact translation scored by this same model.
 function skModalQAScoreValid_(v){return Number.isInteger(v)&&v>=0&&v<=100;}
@@ -232,6 +245,21 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   return {ok:true,reviewed:0,queued:1,task:lesson.task,lang:lang,reason:"modal_qa_dispatched"};
 }
 // Called ONLY after the existing audio_reconcile secret has been verified.
+// A successful scoped worker can refill one free slot without consuming the
+// extra Apps Script trigger allowance. The ordinary scheduler remains fallback.
+function skModalQARefillPeriod_(scope){
+  const props=PropertiesService.getScriptProperties();
+  if(scope!=="P267"||Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))!==267||
+     soulkeyNextNow_().slice(0,7)!=="2026-12"||!skModalQAReady_())
+    return {ok:false,stage:"native_sheets",reason:"outside_active_period"};
+  if(Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>Date.now())
+    return {ok:true,stage:"native_sheets",reason:"modal_qa_budget_or_retry_cooldown"};
+  // The normal batch path takes the script lock, checks the exact source,
+  // active same-lane leases, total capacity, cooldown, and current revision.
+  const r=soulkeyNextQAOneBatch_(null,null,null,267);
+  return {ok:!!r.ok,stage:"native_sheets",mode:"modal_qa_refill_period",reason:r.reason||r.error||"",
+    result:{ok:!!r.ok,reason:r.reason||r.error||"",queued:Number(r.queued||0),task:r.task||"",lang:r.lang||""}};
+}
 function skModalQAWorker_(action,p){
   const props=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
   if(!lock.tryLock(5000))return {ok:false,reason:"busy"};
@@ -295,7 +323,7 @@ function skModalQAWorker_(action,p){
     result.items.forEach(function(answer){
       const id=String(answer.id),a=auditBy[id];
       if(!a||a.hard_errors.length||skNQDecisionApproved_(decisions[id],true))return;
-      decisions[id]=skModalQADecision_(decisions[id],input[id],answer,Date.now());
+      decisions[id]=skModalQADecision_(decisions[id],Object.assign({},input[id],{language:job.lang}),answer,Date.now());
       decisions[id].review_provider=result.provider||"modal";
       processed++;
     });

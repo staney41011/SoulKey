@@ -28,3 +28,15 @@ assert.equal(ctx.skModalP267Parallel_({task:"P268-L01"},[]),false);
 ctx.soulkeyNextNow_=()=>"2027-01-01 00:00:00";
 assert.equal(ctx.skModalP267Parallel_({task:"P267-L01"},[]),false);
 console.log("PASS exact period and month parallel scope");
+
+ctx.soulkeyNextNow_=()=>"2026-12-26 23:00:00";
+let refillCalls=0;
+ctx.soulkeyNextQAOneBatch_=(task,lang,revision,period)=>{assert.equal(period,267);refillCalls++;return {ok:true,reason:"modal_qa_dispatched",queued:1}};
+assert.equal(ctx.skModalQARefillPeriod_("P266").ok,false);
+propsMap.set("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1",String(Date.now()+600000));
+assert.equal(ctx.skModalQARefillPeriod_("P267").reason,"modal_qa_budget_or_retry_cooldown");
+assert.equal(refillCalls,0);
+propsMap.delete("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1");
+assert.equal(ctx.skModalQARefillPeriod_("P267").reason,"modal_qa_dispatched");
+assert.equal(refillCalls,1);
+console.log("PASS scoped refill respects active period and budget cooldown");
