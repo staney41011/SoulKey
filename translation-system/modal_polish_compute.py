@@ -24,11 +24,13 @@ image=(modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04",add_pyth
        .add_local_file(ROOT/"modal_polish_resume.py","/opt/soulkey/modal_polish_resume.py")
        .add_local_file(ROOT/"modal_polish_contract.py","/opt/soulkey/modal_polish_contract.py"))
 
-from modal_polish_contract import validate_input
+# Keep auxiliary modules local to polish(); the standalone CPU prepare
+# container does not mount GPU-only code.
 
 @prepare_app.function(image=download_image,volumes={str(CACHE):volume},cpu=2,memory=4096,
-              timeout=900,max_containers=1,scaledown_window=2)
+              timeout=900,retries=0,max_containers=1,scaledown_window=2)
 def prepare():
+    print("POLISH_PREPARE_ENTERED",flush=True)
     from huggingface_hub import snapshot_download
     volume.reload()
     marker=MODEL_DIR/"_soulkey_ready.json"

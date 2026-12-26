@@ -21,6 +21,20 @@ def budget(modal, reserve):
         raise RuntimeError("modal_budget_guard_stop")
 
 
+def bounded_prepare(prepare, wait_seconds=960):
+    # Function execution timeout does not include cold-start/scheduling time.
+    # Do not let a crash-loop keep the runner alive until its outer deadline.
+    call = prepare.spawn()
+    try:
+        return call.get(timeout=wait_seconds)
+    except TimeoutError as exc:
+        try:
+            call.cancel()
+        except Exception as cancel_error:
+            raise RuntimeError("modal_prepare_cancel_unconfirmed") from cancel_error
+        raise RuntimeError("modal_prepare_wait_timeout") from exc
+
+
 def run_compute(data):
     validate_input(data)
     import modal
@@ -30,7 +44,7 @@ def run_compute(data):
     from modal_polish_compute import app, prepare_app, prepare, polish
     with prepare_app.run():
         budget(modal, "5")
-        prepare.remote()
+        bounded_prepare(prepare)
     budget(modal, "4")
     with app.run():
         budget(modal, "4")
