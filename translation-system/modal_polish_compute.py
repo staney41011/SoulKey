@@ -29,12 +29,14 @@ image=(modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04",add_pyth
 
 @prepare_app.function(image=download_image,volumes={str(CACHE):volume},cpu=2,memory=4096,
               timeout=900,retries=0,max_containers=1,scaledown_window=2)
-def prepare():
+def prepare(check_only=False):
     print("POLISH_PREPARE_ENTERED",flush=True)
     from huggingface_hub import snapshot_download
     volume.reload()
     marker=MODEL_DIR/"_soulkey_ready.json"
     if not marker.exists():
+        if check_only:
+            raise RuntimeError("model_cache_not_ready_readonly_probe")
         snapshot_download(repo_id=MODEL,revision=REV,local_dir=str(MODEL_DIR),
                           allow_patterns=["*.json","*.safetensors","*.jinja","*.model","*.txt","*.py"])
         if not (MODEL_DIR/"config.json").is_file() or not list(MODEL_DIR.glob("*.safetensors")):
@@ -43,7 +45,10 @@ def prepare():
         volume.commit()
     if json.loads(marker.read_text())!={"model":MODEL,"revision":REV}:
         raise RuntimeError("model_revision_mismatch")
+    if not (MODEL_DIR/"config.json").is_file() or not list(MODEL_DIR.glob("*.safetensors")):
+        raise RuntimeError("model_snapshot_incomplete")
     print("POLISH_MODEL_READY",REV,flush=True)
+    return {"ready":True,"model":MODEL,"revision":REV}
 
 @app.function(image=image,volumes={str(CACHE):volume},gpu="H200",cpu=4,memory=32768,
               timeout=1800,retries=0,max_containers=1,scaledown_window=2)

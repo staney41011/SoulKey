@@ -28,6 +28,24 @@ module=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 assert callable(module.prepare) and callable(module.polish)
 assert "modal_polish_contract" not in sys.modules
+# In check-only mode even a missing snapshot must not try a download.
+hf=types.ModuleType("huggingface_hub")
+hf.snapshot_download=lambda **kw: (_ for _ in ()).throw(AssertionError("download prohibited"))
+sys.modules["huggingface_hub"]=hf
+import tempfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as d:
+    module.MODEL_DIR=Path(d)
+    try:
+        module.prepare(check_only=True)
+    except RuntimeError as exc:
+        assert str(exc)=="model_cache_not_ready_readonly_probe"
+    else:
+        raise AssertionError("empty cache falsely marked ready")
+    (module.MODEL_DIR/"config.json").write_text("{}")
+    (module.MODEL_DIR/"example.safetensors").write_text("synthetic")
+    (module.MODEL_DIR/"_soulkey_ready.json").write_text(module.json.dumps({"model":module.MODEL,"revision":module.REV}))
+    assert module.prepare(check_only=True)["ready"] is True
 print("CPU_IMPORT_OK")
 """
 
