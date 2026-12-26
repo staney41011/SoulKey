@@ -412,11 +412,11 @@ def main():
                 raise RuntimeError("英文來源與中央派工不符，已停止執行")
             os.environ["SOULKEY_ENGLISH_SOURCE"] = expected
         zh_api_only = args.stage == "zh" and os.getenv("SOULKEY_ZH_API_ONLY") == "1"
-        from manual_zh_handoff import manual_only
-        skip_zh_ai_polish = manual_only(args.task_id,args.stage,
-                                        os.getenv("SOULKEY_ZH_AI_POLISH_ENABLED","false"))
-        if args.stage=="zh":
-            print("[ZH POLICY] AI polish "+("disabled; manual review" if skip_zh_ai_polish else "enabled"),flush=True)
+        # Production Chinese polishing is required. No Google AI API.
+        # Legacy human drafts/finals are protected inside the Modal handoff.
+        skip_zh_ai_polish = False
+        if args.stage == "zh":
+            print("[ZH POLICY] Modal-only semantic polish required",flush=True)
         if zh_api_only and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "zh"):
             raise RuntimeError("中央中文任務識別不符，停止執行")
         google_token = str(runtime.get("google_access_token") or "").strip()
@@ -427,26 +427,14 @@ def main():
         os.environ["SOULKEY_BRIDGE_URL"] = args.bridge_url
         os.environ["SOULKEY_RUNTIME_NONCE"] = args.runtime_nonce
 
-        gemini_api_key = str(runtime.get("gemini_api_key") or "").strip()
-        needs_gemini = (
-            args.stage in {
-                "zh", "polish", "vernacular", "en", "multi", "tts", "batch", "sheet_qa"
-            }
-            or (
-                args.stage == "finish"
-                and bool(args.langs.strip())
-            )
-        )
-        if gemini_api_key:
-            os.environ["GEMINI_API_KEY"] = gemini_api_key
-            print("[RUNTIME] Google AI Studio API Key (Gemma 4)：Apps Script 已提供", flush=True)
-        elif needs_gemini and not skip_zh_ai_polish and not (
-            args.stage == "en" and args.lang == "cc-refresh"
-        ):
-            raise RuntimeError(
-                "Apps Script 尚未設定 GEMINI_API_KEY；"
-                "請在 Script Properties 新增後重新部署 Web App。"
-            )
+        # User explicitly prohibits Google AI Studio/Gemini API; Drive/Sheets
+        # OAuth remains the authorized file/control-plane connection.
+        os.environ["SOULKEY_NO_GOOGLE_AI"] = "1"
+        os.environ["SOULKEY_FREE_ONLY"] = "1"
+        os.environ.pop("GEMINI_API_KEY", None)
+        gemini_api_key = ""
+        if args.stage in {"vernacular", "multi", "batch", "sheet_qa"} or (args.stage=="en" and args.lang!="cc-refresh"):
+            raise RuntimeError("google_ai_api_disabled_use_verified_cc_or_native_pipeline")
 
         nvidia_api_key = str(runtime.get("nvidia_api_key") or "").strip()
         if nvidia_api_key:
@@ -551,46 +539,25 @@ def main():
             ])
 
         def run_gemini_source_fallback():
-            if not gemini_api_key and not zh_api_only:
-                raise RuntimeError(
-                    "Taiwan-Breeze ASR 失敗，且沒有 GEMINI_API_KEY 可作來源備援。"
-                )
-            print(
-                "[ASR] 驗證來源並依正式路由選擇 Modal GPU 或影片 API。",
-                flush=True,
-            )
+            # Historical name; free-only source runner uses authorized ASR,
+            # never the Gemini video API.
             run([
                 sys.executable, str(system_dir / "gemini_source_runner.py"),
-                "--task-id", args.task_id,
-                "--force",
+                "--task-id", args.task_id, "--force",
             ])
 
         def run_polish_with_local_fallback():
-            try:
-                run([
-                    sys.executable,
-                    str(system_dir / "gemini_text_production_runner.py"),
-                    "--task-id", args.task_id,
-                    "--stage", "polish",
-                ])
-                return "Gemini"
-            except subprocess.CalledProcessError as exc:
-                if zh_api_only:
-                    raise RuntimeError("Gemini 中文校稿失敗；CPU 路徑不會啟動本地 GPU 校稿") from exc
-                print(
-                    "[POLISH] Gemini 校稿失敗；"
-                    "改用 Kaggle 本地 Qwen3-4B 校稿，不等待 API 額度。"
-                    f" 原因={type(exc).__name__}: {exc}",
-                    flush=True,
-                )
-                run([
-                    sys.executable,
-                    str(system_dir / "polish_runner.py"),
-                    "--task-id", args.task_id,
-                    "--max-tasks", "1",
-                    "--force",
-                ])
-                return "Qwen3-4B local"
+            # Historical function name: no provider fallback is allowed now.
+            from modal_polish_production import run_for_task
+            def authorize():
+                fresh = fetch_runtime(args.bridge_url, args.runtime_nonce)
+                if (fresh.get("task_id") != args.task_id or
+                        fresh.get("stage") != args.stage or not fresh.get("google_access_token")):
+                    raise RuntimeError("central_polish_authorization_changed")
+                os.environ["GOOGLE_ACCESS_TOKEN"] = str(fresh["google_access_token"])
+                verify_asr_source_revision()
+            run_for_task(args.task_id,authorize)
+            return "Modal Gemma 4"
 
         def verify_asr_source_revision():
             """Require audio provenance before reusing an existing transcript."""
@@ -820,56 +787,13 @@ def main():
             fresh_runtime = fetch_runtime(args.bridge_url, args.runtime_nonce)
             if fresh_runtime.get("task_id") != args.task_id or fresh_runtime.get("stage") != "zh":
                 raise RuntimeError("中央中文任務已變更，停止校稿")
-            if skip_zh_ai_polish:
-                from tempfile import TemporaryDirectory
-                from config import SPREADSHEET_ID,TASK_SHEET_RANGE
-                from google_io import build_google_services,read_values
-                from lesson_paths import resolve_lesson_folders
-                from manual_zh_handoff import prepare_manual_review
-                from modal_client import measure_saved_speech,REV
-                from modal_source_adapter import modal_enabled
-                def handoff_vad(raw,task_id):
-                    q=raw.get("quality") or {}
-                    if (raw.get("task_id")!=task_id or raw.get("transcript_source") not in ("modal_taiwan_breeze","github_cpu_taiwan_breeze")
-                            or q.get("model_revision")!=REV):
-                        raise RuntimeError("manual_handoff_requires_verified_modal_source")
-                    if q.get("vad_proof"):return q["vad_proof"]
-                    if raw.get("transcript_source")=="github_cpu_taiwan_breeze":
-                        raise RuntimeError("cpu_vad_evidence_required")
-                    return measure_saved_speech(task_id,q.get("source_sha256"),float(q.get("duration_seconds",0)))
-                def authorize_manual_handoff():
-                    fresh=fetch_runtime(args.bridge_url,args.runtime_nonce)
-                    if fresh.get("task_id")!=args.task_id or fresh.get("stage")!="zh" or not fresh.get("google_access_token"):
-                        raise RuntimeError("Central authorization changed; refuse manual handoff")
-                    os.environ["GOOGLE_ACCESS_TOKEN"]=fresh["google_access_token"]
-                    verify_asr_source_revision()
-                authorize_manual_handoff()
-                drive,sheets=build_google_services()
-                matches=[r for r in read_values(sheets,SPREADSHEET_ID,TASK_SHEET_RANGE)
-                         if r and str(r[0]).strip()==args.task_id]
-                if len(matches)!=1:
-                    raise RuntimeError("manual_handoff_task_not_unique")
-                row=matches[0]
-                folders=resolve_lesson_folders(drive,sheets,int(row[1]),str(row[2]))
-                with TemporaryDirectory(prefix="soulkey-manual-zh-") as temp:
-                    draft,created=prepare_manual_review(drive,folders["transcript"],args.task_id,
-                                                       temp,authorize_manual_handoff,
-                                                       vad_provider=handoff_vad if modal_enabled(args.task_id) else None)
-                verify_zh_review_outputs()
-                print("[ZH MANUAL HANDOFF] "+str(len(draft["segments"]))+
-                      " segments; AI polish bypassed; draft_created="+str(created),flush=True)
-                report(args.bridge_url,args.runtime_nonce,"needs_review",
-                       "中文逐字稿驗收通過；暫停 AI 校稿，待人工中文定稿")
-            else:
-                polish_engine = run_polish_with_local_fallback()
-                verify_zh_review_outputs()
-                report(
-                    args.bridge_url,
-                    args.runtime_nonce,
-                    "needs_review",
-                    "中文逐字稿 + " + polish_engine +
-                    " 校稿完成，待人工中文定稿",
-                )
+            polish_engine = run_polish_with_local_fallback()
+            verify_zh_review_outputs()
+            report(
+                args.bridge_url,args.runtime_nonce,"needs_review",
+                "中文逐字稿 + " + polish_engine +
+                " 語意校稿已保存；待中央驗證自動中文稿，未經人工校稿",
+            )
             cmd = None
 
         elif args.stage == "metadata":
@@ -1177,8 +1101,6 @@ def main():
                         not refreshed.get("google_access_token")):
                     raise RuntimeError("中央未確認本堂英文任務；停止補抓")
                 os.environ["GOOGLE_ACCESS_TOKEN"] = str(refreshed["google_access_token"])
-                if refreshed.get("gemini_api_key"):
-                    os.environ["GEMINI_API_KEY"] = str(refreshed["gemini_api_key"])
 
             def prepare_cc_providers():
                 # First try the light transcript API. Only a failed retrieval

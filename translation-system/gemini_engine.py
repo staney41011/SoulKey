@@ -256,6 +256,8 @@ class GeminiClient:
             )
 
     def _request(self, payload, *, url=GEMINI_API_URL):
+        if os.getenv("SOULKEY_NO_GOOGLE_AI") == "1":
+            raise GeminiAPIError("google_ai_api_disabled")
         self.require_key()
         headers = {
             "Content-Type": "application/json",

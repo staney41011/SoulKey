@@ -191,13 +191,10 @@ def free_gemma_batch(req,client=None):
     return rows
 
 def budgeted_model(req,smoke=False):
-    if os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED")=="true":
-        try:
-            return run_model(req,smoke=smoke),"modal"
-        except RuntimeError as exc:
-            if str(exc)!="modal_budget_guard_stop":raise
-    print("QA_ROUTE free_gemma_4",flush=True)
-    return free_gemma_batch(req),"google_ai_studio"
+    if os.environ.get("SOULKEY_MODAL_ZERO_SPEND_CONFIRMED")!="true":
+        raise RuntimeError("modal_budget_guard_stop")
+    return run_model(req,smoke=smoke),"modal"
+
 
 def run_model(req,smoke=False):
     import modal

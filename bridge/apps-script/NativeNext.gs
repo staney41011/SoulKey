@@ -1041,15 +1041,28 @@ function skAutoChineseSource_(t,raw,report){
      q.speech_coverage_with_tolerance<Math.max(0.95,Number(q.min_speech_coverage)||0)||
      !Number.isFinite(q.max_uncovered_speech_seconds)||q.max_uncovered_speech_seconds<0||
      q.max_uncovered_speech_seconds>Math.min(5,Number(q.max_allowed_uncovered_speech_seconds)||5))return null;
-  // A skipped polish is a transcript, never an AI-edited or human-proofread text.
-  if(!report||report.source!=="segments.json"||!skAutoSegmentsValid_(report.segments)||
+  // Structural ASR coverage is necessary but cannot substitute for a
+  // completed, identity-bound Modal semantic proofreading receipt.
+  if(!report||report.engine!=="modal_gemma4"||report.model!=="google/gemma-4-26B-A4B-it"||
+     report.model_revision!=="47b6801b24d15ff9bcd8c96dfaea0be9ed3a0301"||
+     report.ai_polish_status!=="completed"||report.task_id!==t.id||
+     report.course_uid!==t.course_uid||report.youtube_url!==t.url||
+     report.source!=="segments.json"||report.source_audio_sha256!==q.source_sha256||
+     !/^[a-f0-9]{64}$/.test(report.source_sha256||"")||
+     !Array.isArray(report.structural_qa)||report.structural_qa.length!==Math.ceil(raw.segments.length/12)||
+     !report.structural_qa.every(x=>x&&x.ids_verified===true)||
+     !skAutoSegmentsValid_(report.segments)||
      report.segments.length!==raw.segments.length||!report.segments.every(function(x,i){
        const r=raw.segments[i];
-       return x.start===r.start&&x.end===r.end&&x.text===r.text;
+       return x.id===r.id&&x.start===r.start&&x.end===r.end&&x.source_text===r.text&&
+         x.changed===(x.text!==r.text)&&
+         !(r.end-r.start<1&&String(r.text).replace(/[^\p{L}\p{N}]/gu,"").length>15);
      }))return null;
+  const segments=report.segments.map(x=>({id:x.id,start:x.start,end:x.end,text:x.text}));
   return {language:"Traditional Chinese",task_id:t.id,finalized_at:new Date().toISOString(),
-    provenance:"automatic_asr_structural_vad",human_reviewed:false,
-    source_revision:soulkeyNextSha_(JSON.stringify(raw.segments)),segments:raw.segments};
+    provenance:"automatic_modal_gemma4_polished",human_reviewed:false,
+    source_revision:soulkeyNextSha_(JSON.stringify(raw.segments)),
+    polished_revision:soulkeyNextSha_(JSON.stringify(segments)),segments:segments};
 }
 function skAutoEnglishProtected_(f){
   return ["en.final.json","en.review.draft.json","en.review.edits.json","en.json",
@@ -1070,7 +1083,10 @@ function skAutoEnglishLane_(t,props){
           function(n){return !!cachedFileId_(f.transcript,n);}))return null;
     zh=skAutoChineseSource_(t,readJsonFile_(f.transcript,"segments.json"),
       readJsonFile_(f.transcript,"polish_report.json"));
-    if(!zh)return {ok:false,reason:"chinese_source_not_verified",task:t.id};
+    if(!zh)return {ok:false,reason:"chinese_modal_polish_not_verified",task:t.id};
+    const report=readJsonFile_(f.transcript,"polish_report.json");
+    if(!report||report.source_file_id!==cachedFileId_(f.transcript,"segments.json"))
+      return {ok:false,reason:"chinese_modal_source_file_changed",task:t.id};
     // Create-only, never use the human save path, never replace a newer file.
     const fresh=readTasks_().filter(function(r){return r.id===t.id;});
     if(fresh.length!==1||fresh[0].url!==t.url||fresh[0].zh_review||fresh[0].en||
@@ -1082,19 +1098,45 @@ function skAutoEnglishLane_(t,props){
   }
   if(!skAutoSegmentsValid_(zh.segments)||!zh.finalized_at)return null;
   const sha=soulkeyNextSha_(JSON.stringify(zh.segments));
-  if(zh.provenance==="automatic_asr_structural_vad"){
+  if(zh.provenance==="automatic_asr_structural_vad")return null;
+  if(zh.provenance==="automatic_modal_gemma4_polished"){
     const raw=readJsonFile_(f.transcript,"segments.json");
-    if(!raw||raw.task_id!==t.id||raw.youtube_url!==t.url||sha!==zh.source_revision||
-       sha!==soulkeyNextSha_(JSON.stringify(raw.segments)))return null;
+    const receipt=readJsonFile_(f.transcript,"polish_report.json");
+    const proof=skAutoChineseSource_(t,raw,receipt);
+    if(!proof||receipt.source_file_id!==cachedFileId_(f.transcript,"segments.json")||
+       zh.source_revision!==proof.source_revision||sha!==proof.polished_revision||
+       zh.polished_revision!==sha)return null;
     if(!t.zh_review){
       const sheet=getSheetByName_(TASK_SHEET_NAME),row=taskInfo_(t.id).row;
       if(sheet.getRange(row,1).getValue()!==t.id||sheet.getRange(row,9).getValue())return null;
       sheet.getRange(row,9).setValue("完成");
-      sheet.getRange(row,19,1,2).setValues([[nowText_(),"中文自動檢核完成，未經人工校稿"]]);
+      sheet.getRange(row,19,1,2).setValues([[nowText_(),"Modal Gemma 4 中文校稿完成，未經人工校稿"]]);
       props.setProperty(chineseReviewCacheRevisionKey_(t.id,"FINAL"),zh.finalized_at);
     }
   }
   return {task:t.id,key:key,sha:sha,attempts:prev.sha===sha?Number(prev.attempts||0):0};
+}
+// A timed-out Modal invocation has a committed checkpoint. Only that
+// explicit, recoverable failure may automatically re-dispatch the same zh
+// job, at most twice; budget stops, invalid speech timing and user edits
+// stay visible rather than spinning the scheduler.
+function skModalPolishRetry_(t,props){
+  if(t.zh_review||t.en||props.getProperty("SOULKEY_ZH_EDIT_STARTED_"+t.id)||
+     typeof readLatestStatuses_!=="function")return null;
+  const f=lessonFolders_(t.id);
+  if(skAutoEnglishProtected_(f)||cachedFileId_(f.transcript,"zh-TW.final.json")||
+     cachedFileId_(f.transcript,"zh-TW.review.manifest.json")||
+     cachedFileId_(f.transcript,"polish_report.json"))return null;
+  const raw=readJsonFile_(f.transcript,"segments.json");
+  if(!raw||raw.task_id!==t.id||raw.youtube_url!==t.url||!skAutoSegmentsValid_(raw.segments))return null;
+  const latest=((readLatestStatuses_([t.id])[t.id]||{}).stages||{}).zh;
+  if(!latest||latest.status!=="error"||
+     !/bounded_polish_time_limit_checkpoint_saved/.test(String(latest.error_message||latest.message||"")))return null;
+  const key="SOULKEY_ZH_POLISH_RETRY_"+t.id,sha=soulkeyNextSha_(JSON.stringify(raw.segments));
+  let old={};try{old=JSON.parse(props.getProperty(key)||"{}")||{}}catch(_){}
+  const attempts=old.sha===sha?Number(old.attempts||0):0;
+  if(attempts>=2||(old.sha===sha&&Number(old.after||0)>Date.now()))return null;
+  return {task:t.id,key:key,sha:sha,attempts:attempts,stage:"zh"};
 }
 function skAutoEnglishTick_(focus){
   const props=PropertiesService.getScriptProperties();
@@ -1115,10 +1157,18 @@ function skAutoEnglishTick_(focus){
     for(const t of pending){
       if(rows.filter(function(x){return x.id===t.id;}).length!==1)continue;
       try{
-        if(t.english_source==="zh_translate"&&!props.getProperty("GEMINI_API_KEY"))continue;
         const lane=skAutoEnglishLane_(t,props);
         if(!lane)continue;
-        if(!lane.sha){problem=lane;continue;}
+        if(!lane.sha){
+          problem=lane;
+          const retry=skModalPolishRetry_(t,props);
+          if(retry){job=retry;props.setProperty(job.key,JSON.stringify({
+            sha:job.sha,attempts:job.attempts+1,after:Date.now()+50*60000}));break;}
+          continue;
+        }
+        // Preserve Chinese automatic final even for explicitly selected AI
+        // English. Until a no-Google-AI route is validated, do not dispatch it.
+        if(t.english_source==="zh_translate"){problem={ok:false,task:t.id,reason:"english_modal_route_pending"};continue;}
         job=lane;
         // Reserve before releasing the lock, including ambiguous network failures.
         const tries=job.attempts+1;
@@ -1129,10 +1179,12 @@ function skAutoEnglishTick_(focus){
     }
   }finally{lock.releaseLock();}
   if(!job)return focus?problem:null;
-  const result=dispatchWorkflowIdempotently_(token,job.task,"en","","",
-    "https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec",job.sha);
+  const stage=job.stage||"en";
+  const result=dispatchWorkflowIdempotently_(token,job.task,stage,"","",
+    "https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec",stage==="en"?job.sha:null);
   return {ok:!!result.ok,task:job.task,queued:result.ok&&!result.duplicate?1:0,
-    reason:!result.ok?"english_dispatch_deferred":result.duplicate?"english_in_progress":"english_draft_requested"};
+    reason:stage==="zh"?(result.ok?"modal_zh_checkpoint_resume":"modal_zh_retry_deferred"):
+      !result.ok?"english_dispatch_deferred":result.duplicate?"english_in_progress":"english_draft_requested"};
 }
 // Signed controller. A new registration alone cannot switch the live period.
 function skDeliveryControl_(mode,scope){

@@ -270,11 +270,12 @@ class PipelineContracts(unittest.TestCase):
         self.assertIn('"source_sha256": segments_fingerprint(segments)', engine)
         self.assertIn('manifest.get("source_sha256")', runner)
 
-    def test_zh_polish_falls_back_to_local_qwen(self):
+    def test_zh_polish_requires_modal_no_google_api(self):
         worker = read("translation-system/web_job_worker.py")
         self.assertIn("def run_polish_with_local_fallback()", worker)
-        self.assertIn("polish_runner.py", worker)
-        self.assertIn("Qwen3-4B local", worker)
+        self.assertIn("from modal_polish_production import run_for_task", worker)
+        self.assertIn('os.environ["SOULKEY_NO_GOOGLE_AI"] = "1"', worker)
+        self.assertNotIn("Qwen3-4B local", worker)
         self.assertIn("polish_engine = run_polish_with_local_fallback()", worker)
 
     def test_asr_bypasses_pyav_for_normalized_wav(self):
@@ -435,7 +436,7 @@ class PipelineContracts(unittest.TestCase):
 
     def test_tts_worker_never_retranslates_in_parallel_with_sheets(self):
         worker = read("translation-system/web_job_worker.py")
-        self.assertIn('"zh", "polish", "vernacular", "en", "multi", "tts", "batch"', worker)
+        self.assertIn('os.environ["SOULKEY_NO_GOOGLE_AI"] = "1"', worker)
         tts_branch = worker.split('elif args.stage == "tts":', 1)[1].split(
             'elif args.stage == "batch":', 1
         )[0]
@@ -551,7 +552,7 @@ class PipelineContracts(unittest.TestCase):
         worker = read("translation-system/web_job_worker.py")
         self.assertIn('const dispatchStage=next.key==="zh" ? "zh" : next.key', app)
         self.assertIn('if args.stage == "zh":', worker)
-        self.assertIn('"--stage", "polish"', worker)
+        self.assertIn("polish_engine = run_polish_with_local_fallback()", worker)
         self.assertNotIn(
             'const dispatchStage=next.key==="zh" ? "metadata" : next.key',
             app,

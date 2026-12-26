@@ -628,6 +628,9 @@ function soulkeyNextQAOneBatch_(focusTask,focusLang,expectedRevision){
         });
         let reviewed;
         if(!focusTask&&!focusLang)props.setProperty(cursorKey,lanes[i].key);
+        // Preserve prior completed/exhausted receipts; do not call the
+        // disallowed Google AI endpoint when an old lane needs new inference.
+        return {ok:false,task:lesson.task,lang:lang,reason:"google_ai_api_disabled_legacy_qa"};
         try{
           reviewed=skNQCallBatch_(lang,selected,mode==="verify"?{exclude_model:producer}:
             mode==="repair"?{repair:true,preferred_model:"gemini-3.1-flash-lite"}:{});
