@@ -39,6 +39,10 @@ function skNQDraft_(lesson,lang){
      !Array.isArray(draft.segments)||
      draft.segments.length!==lesson.segments.length)
     throw new Error("draft_source_revision_mismatch");
+  if(Number(lesson.period)===268&&typeof skNvP268StateName_==="function"&&String(draft.engine||"").startsWith("NVIDIA/")){
+    const state=readJsonFile_(lesson.folder,skNvP268StateName_(lang));
+    if(!state||state.state!=="complete")return null;
+  }
   return {draft:draft,id:file.getId()};
 }
 // Preserve current and historical deliveries; new terms require full semantic QA.
@@ -290,6 +294,7 @@ function skNQReportApproved_(lesson,report){
   const summary=report.summary||{},audits=report.audits||[],decisions=report.decisions||{};
   const count=lesson.segments.length;
   const fallbackCount=Object.values(decisions).filter(function(d){return d.grade==="C_fallback";}).length;
+  if(Number(lesson.period)===268&&fallbackCount)return false;
   const expectedScope=fallbackCount?"all_segments_structural_plus_semantic_review_with_c_fallback":"all_segments_structural_plus_full_semantic_review";
   if(!count||summary.review_scope!==expectedScope||Number(summary.c_fallback_count||0)!==fallbackCount||
      Number(summary.model_review_required)!==count||Number(summary.model_not_reviewed_count)!==0||

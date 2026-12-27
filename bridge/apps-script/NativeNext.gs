@@ -293,7 +293,7 @@ function soulkeyNextExport_(sources,allRows,focusLang){
       const base=source.task+"-"+lang+"-google-translate-"+kind;
       const payload={
         task_id:source.task,language:lang,
-        engine:"LanguageApp.translate",
+        engine:typeof skNvP268DraftEngine_==="function"?skNvP268DraftEngine_(source,lang,segments):"LanguageApp.translate",
         status:complete?"pending_Gemma4_QA":"partial_unverified",
         complete:complete,unverified:true,
         translated_segments:segments.length,
@@ -311,7 +311,7 @@ function soulkeyNextExport_(sources,allRows,focusLang){
       if(priorFile){
         try{
           const prior=JSON.parse(priorFile.getBlob().getDataAsString("UTF-8"));
-          changed=prior.source_file_id!==payload.source_file_id ||
+          changed=prior.engine!==payload.engine || prior.source_file_id!==payload.source_file_id ||
             prior.source_sha256!==payload.source_sha256 ||
             JSON.stringify(prior.segments)!==JSON.stringify(segments);
         }catch(_){changed=true;}
@@ -537,6 +537,10 @@ function soulkeyNextTick(focusTask,focusLang,expectedRevision){
     const quota=soulkeyNextQuota_();
     const rows=tab.getLastRow()>1?
       tab.getRange(2,1,tab.getLastRow()-1,25).getValues():[];
+    if(sources.some(s=>Number(s.period)===268) && typeof skNvP268Mode_==="function" && skNvP268Mode_(props)!=="rollback"){
+      if(sources.some(s=>Number(s.period)!==268))return {ok:false,reason:"nvidia_p268_mixed_period"};
+      return skNvP268Tick_(sources,rows,tab,focusLang);
+    }
     let translated=0,failed=0,requests=0;
     // Snapshot once per tick, never alter existing translated segments.
     let confirmedTerms=[];try{confirmedTerms=skNQTerms_();}catch(_){/* QA remains the exact glossary gate. */}

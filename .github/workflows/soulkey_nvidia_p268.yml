@@ -1,0 +1,24 @@
+name: SoulKey P268 NVIDIA direct translation
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-nvidia-p268
+  cancel-in-progress: false
+jobs:
+  translation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Claim scoped receipt and stream translation
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          SOULKEY_AUDIO_RECONCILE_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: python -u translation-system/nvidia_p268_worker.py

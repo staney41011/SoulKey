@@ -135,6 +135,7 @@ function doPost(e) {
         const output=soulkeyNextAudioTick(task);
         return json_(Object.assign({stage:"p266_draft_audio_batch",task_id:task},output));
       }
+      if(["nvidia_p268_status","nvidia_p268_enable","nvidia_p268_claim","nvidia_p268_submit","nvidia_p268_fail","nvidia_p268_rollback"].includes(nativeSheetsAction)) return json_(skNvP268Worker_(nativeSheetsAction,e.parameter||{}));
       if(nativeSheetsAction==="modal_qa_enable")return json_(soulkeyModalQAEnable());
       if(nativeSheetsAction==="prepare_lesson_share")return json_(skPrepareP267ViewerShare_(String(e.parameter.native_sheets_task||"")));
       if(nativeSheetsAction==="lesson_order_enable")return json_(soulkeyNextEnableSequential_(String(e.parameter.native_sheets_task||"")));
