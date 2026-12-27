@@ -1,4 +1,4 @@
-"""One-off internal evaluation; invented fixtures, never published as course material."""
+"""Internal evaluation with renewed NVIDIA credentials; invented fixtures only."""
 import os,sys,json,time,urllib.request,urllib.error,re,concurrent.futures
 sys.path.insert(0,"translation-system")
 from nvidia_translate import NvidiaTranslateClient
@@ -43,7 +43,7 @@ def run(job):
 # Exactly fourteen calls maximum, no retries; Riva does not support Khmer.
 jobs=[("nvidia/riva-translate-4b-instruct-v2",l) for l in ("es","th","id","vi")]
 jobs += [("qwen/qwen4-35b-a3b",l) for l in LANGS]
-jobs += [("deepseek-ai/deepseek-v4.1-flash",l) for l in LANGS]
+jobs += [("google/gemma-3-12b-it",l) for l in LANGS]
 print("INTERNAL_TRIAL_INPUT_EN="+json.dumps(SRC,ensure_ascii=False),flush=True)
 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     results=[]
