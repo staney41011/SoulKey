@@ -13,5 +13,5 @@ jobs:
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - name: NVIDIA model catalog read-only check
-        run: python translation-system/nvidia_trial_auth_diagnostic.py
+      - name: NVIDIA renewed-key internal five-language trial
+        run: python translation-system/nvidia_five_language_trial.py
