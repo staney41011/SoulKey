@@ -21,7 +21,7 @@ class Sheet {
     assert.equal(col, this.getMaxColumns());
     for (const row of this.rows) row.push(...Array(count).fill(""));
   }
-  getDataRange() { return {getValues: () => this.rows.map(x => x.slice())}; }
+  getDataRange() { return {getValues: () => this.rows.map(x => x.slice()), getDisplayValues: () => this.rows.map(x => x.map(String))}; }
   getRange(row, col, height, width) {
     const sheet = this;
     height ||= 1;
@@ -59,12 +59,17 @@ const sheet = new Sheet([
   task("P257-L03", "SKC-000017", "第3堂"),
   task("P257-L04", "SKC-000017", "第4堂"),
 ]);
+const driveRegistry = new Sheet([
+  ["課程唯一編號","期數／堂次","YouTube 影片 ID","Google Drive 原始影片網址（貼在此欄）"],
+  ["SKC-000023","orphaned test reservation","abcdefghijk","https://drive.google.com/file/d/abcdef123456/view"]
+]);
+const ccRegistry = new Sheet([["課程唯一編號","設定時堂次","原始YouTube影片ID","CC字幕來源網址"]]);
 let locked = false, lockedCalls = 0, unlockCalls = 0;
 const cache = new Map();
 const sandbox = {
   Set, Number, String, Math,
   TASK_SHEET_NAME:"任務佇列",
-  getSheetByName_:()=>sheet,
+  getSheetByName_:name=>name==="原始影片來源"?driveRegistry:name==="CC字幕來源"?ccRegistry:sheet,
   CacheService:{getScriptCache:()=>({
     get:(k)=>cache.get(k),
     put:(k,v)=>cache.set(k,v)
@@ -86,6 +91,10 @@ vm.createContext(sandbox);
 vm.runInContext(
   source.slice(source.indexOf("const TASK_TOTAL_COLUMNS ="),source.indexOf("const MACHINE_STAGES =")) +
   pickFunction("ensureTaskIdentitySchema_") + "\n" +
+  pickFunction("soulkeyPrepareCourseSources_") + "\n" +
+  pickFunction("soulkeyCourseSourceRegistry_") + "\n" +
+  pickFunction("soulkeyCourseSourceUids_") + "\n" +
+  pickFunction("soulkeyWriteNewCourseSources_") + "\n" +
   pickFunction("upsertTasks_"),
   sandbox, {filename:"Code.gs"}
 );
@@ -121,6 +130,9 @@ assert.equal(reused[0].id,"P257-L02-R2");
 assert.equal(reused[0].course_uid,"SKC-000022");
 assert.equal(sheet.rows[2][2],"第2堂");
 assert.equal(new Set(sheet.rows.slice(1).map(x=>x[20])).size,sheet.rows.length-1);
+// A pre-registered source with an orphaned UID must never bind to a new course.
+const afterOrphan = sandbox.upsertTasks_([{id:"P259-L02",period:259,lesson:"第2堂",url:"https://youtu.be/new4"}]);
+assert.equal(afterOrphan[0].course_uid,"SKC-000024");
 
 // English Final uses long grouped paragraphs while Chinese Final has many
 // short utterances. IDs can coincide yet must not be matched 1-to-1.
