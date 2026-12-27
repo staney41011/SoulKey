@@ -24,3 +24,6 @@
 [三輪評估報告](https://github.com/staney41011/SoulKey/blob/test/nvidia-five-language-evaluation-20261227/translation-system/NVIDIA_THREE_ROUND_LANGUAGE_RANKING_20261227.md)
  · [整篇容量報告](https://github.com/staney41011/SoulKey/blob/test/nvidia-full-article-20261227/translation-system/NVIDIA_FULL_ARTICLE_INTERNAL_EVALUATION_20261227.md)
  · [NVIDIA 試用條款](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf)。
+
+## 2026-12-27 12:52 使用者更正
+正式目標是 **NVIDIA API 原生翻譯輸出，在必要技術及語義驗收通過後作正式五語文稿**，不經 Google Sheets LanguageApp 初譯；Sheets 仍為資料、工作狀態和稿件保存。這不是只用 NVIDIA 做對照片段，也不是自動改成 Modal 翻譯。但須先確認金鑰與帳戶具正式生產使用權、價格及足夠額度；免費 trial 端點不得正式交付，未取得確認前不切換工作流。原有路線留作回退。
