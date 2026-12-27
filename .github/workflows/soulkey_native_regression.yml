@@ -29,6 +29,7 @@ jobs:
           node bridge/apps-script/test_unverified_audio_import.js
           node bridge/apps-script/test_apps_script_load_order.js
           node bridge/apps-script/test_drive_source_editor.js
+          node bridge/apps-script/test_course_source_bundle.js
           node bridge/apps-script/test_glossary_candidates.js
           node bridge/apps-script/test_delivery_orchestration_v2.js
           node bridge/apps-script/test_auto_english_handoff.js
