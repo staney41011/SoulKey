@@ -18,7 +18,7 @@ def safe_error(e):
 def request(model,lang):
     system="Faithfully translate a fictional Taiwanese spiritual education lesson. Retain negations, all numeric values, people, and meaning. 'Dao' is a religious practice; 'senior fellow practitioner' refers to a respected experienced fellow practitioner, not a priest or senior citizen. Retain Minghe or faithfully transliterate it. Do not add teachings. Return ONLY a JSON array of four objects with integer id (1-4) and text in the requested language."
     body={"model":model,"messages":[{"role":"system","content":system},{"role":"user","content":"Translate to "+LANGS[lang]+": "+json.dumps([{"id":i+1,"text":x} for i,x in enumerate(SRC)],ensure_ascii=False)}],"temperature":0.1,"max_tokens":2048,"stream":False}
-    if model.startswith("qwen/"):body["chat_template_kwargs"]={"enable_thinking":False}
+    if model.startswith("qwen/") or "nemotron" in model:body["chat_template_kwargs"]={"enable_thinking":False}
     req=urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions",data=json.dumps(body).encode(),headers={"Authorization":"Bearer "+KEY,"Content-Type":"application/json","Accept":"application/json"},method="POST")
     with urllib.request.urlopen(req,timeout=45) as response:
         if response.status!=200:raise RuntimeError("HTTP "+str(response.status))
@@ -40,10 +40,9 @@ def run(job):
     except Exception as e:rec.update(ok=False,error=safe_error(e))
     rec["seconds"]=round(time.monotonic()-t,2)
     return rec
-# Exactly fourteen calls maximum, no retries; Riva does not support Khmer.
-jobs=[("nvidia/riva-translate-4b-instruct-v2",l) for l in ("es","th","id","vi")]
-jobs += [("qwen/qwen4-35b-a3b",l) for l in LANGS]
-jobs += [("google/gemma-3-12b-it",l) for l in LANGS]
+# Exactly ten calls; models verified in the current catalog and playground.
+jobs=[("minimaxai/minimax-m3.1-flash",l) for l in LANGS]
+jobs += [("nvidia/nemotron-3.5-lightning-30b-a3b",l) for l in LANGS]
 print("INTERNAL_TRIAL_INPUT_EN="+json.dumps(SRC,ensure_ascii=False),flush=True)
 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     results=[]
