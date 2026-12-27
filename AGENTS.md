@@ -74,5 +74,5 @@ The owner explicitly requires: **Never stop at a GitHub commit when changing App
 
 
 ## 第268期試行長文翻譯（2026-12-27 使用者同意）
-- 已核定四語先試整篇、高棉語分批、遇到問題可回復的規格，見 [第268期試行方案](translation-system/P268_TRANSLATION_PILOT.md)。目前僅規格，尚未啟用正式路徑；四語完整試驗不等於語義合格。
+- 已核定四語先試整篇、高棉語分批、遇到問題可回復的規格，見 [第268期試行方案](translation-system/P268_TRANSLATION_PILOT.md)。v191 已部署，使用者已確認NVIDIA正式生產授權，但新路徑仍預設pending，須在實際P268開期並核實帳務後才啟用；四語完整試驗不等於語義合格。見 [正式部署及開關文件](translation-system/P268_TRANSLATION_RUNTIME_READINESS.md)。
 - NVIDIA 免費 API 試用受內部評估條款限制，不得用於正式課程交付。需先確認生產服務授權或合法自部署模型、預算與測試結果；保留原流程，未確認不得正式切換或花費。
