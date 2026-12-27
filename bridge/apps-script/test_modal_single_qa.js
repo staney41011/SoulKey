@@ -184,3 +184,13 @@ assert.equal(ctx.skModalLocaleRetry_({task:"P267-L01"},"km",{id:39,glossary:[]},
 assert.equal(ctx.skModalLocaleRetry_({task:"P267-L02"},"km",{id:39,glossary:[]},oldFormat,{text:kmNum.source},{text:"\u1798\u17b6\u1793\u1798\u1793\u17bb\u179f\u17d2\u179f \u17e4\u17e0 \u1793\u17b6\u1780\u17cb\u17d4"}),false);
 assert.equal(ctx.skModalLocaleRetry_({task:"P267-L01"},"km",{id:39,glossary:[]},{...oldFormat,locale_retry_v186:true},{text:kmNum.source},{text:"\u1798\u17b6\u1793\u1798\u1793\u17bb\u179f\u17d2\u179f \u17e4\u17e0 \u1793\u17b6\u1780\u17cb\u17d4"}),false);
 console.log("PASS Khmer/Thai digits, exact brand, standalone ten and one-time scoped retry");
+
+const futureSegments=Array.from({length:110},(_,i)=>({id:i+1,text:"English "+(i+1),chinese_reference:"reference"}));
+const futureDraft={segments:futureSegments.map(s=>({id:s.id,text:"Target "+s.id}))};
+const futureAudits=futureSegments.map(s=>({id:s.id,selected_for_ai:true,hard_errors:[],glossary:[],risk_flags:[]}));
+const futureLesson={task:"P268-L01",period:268,segments:futureSegments};
+assert.equal(ctx.skModalQASelect_(futureLesson,"es",futureDraft,futureAudits,{},Date.now()).length,96);
+const retryLimited={decisions:{},modal_job:{retry_after_ms:Date.now()+600000}};
+delete properties.SOULKEY_MODAL_QA_ACTIVE_V1;
+assert.equal(ctx.skModalQADispatch_(futureLesson,"es",draft,retryLimited,review267,futureAudits),null);
+console.log("PASS future 96-item batch ceiling and cooldown");

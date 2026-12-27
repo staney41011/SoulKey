@@ -335,6 +335,33 @@ def sprint_p267_direct_audio():
         time.sleep(40)
 
 
+def continue_after_qa(req, applied, mode):
+    """After successful persistence, immediately refill and voice approved lane.
+    No new authorization: next batch still uses the active-period guard,
+    existing budget/lease, and actual source revision. Failures are recoverable
+    by the ordinary scheduler and never turn a completed inference into failure.
+    """
+    period=int(req["task_id"].split("-")[0][1:])
+    if period<268 and not (period==267 and mode=="period_job"):
+        return
+    # Refill before audio to keep the expensive GPU pipeline moving.
+    try:
+        refill=bridge("modal_qa_refill_period","",task_id="P"+str(period))
+        print("MODAL_QA_REFILL "+("queued" if (refill.get("result") or {}).get("queued") else "no_queue"),flush=True)
+    except Exception:
+        print("MODAL_QA_REFILL_DEFERRED scheduler_fallback",flush=True)
+        return
+    # Only a persisted fully approved result may kick the existing exact lane.
+    # The audio path still checks current source, formal QA, release and active jobs.
+    if not applied.get("approved") or period<268:
+        return
+    try:
+        audio=bridge("audio","",task_id=req["task_id"],lang=req["language"])
+        print("MODAL_QA_AUDIO_HANDOFF "+("queued" if audio.get("queued") else "checked"),flush=True)
+    except Exception:
+        print("MODAL_QA_AUDIO_HANDOFF_DEFERRED scheduler_fallback",flush=True)
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--mode",choices=["smoke","job","period_job","activate","status","sprint","audio_sprint","direct_audio_sprint"],required=True)
@@ -403,16 +430,10 @@ def main():
                 raise RuntimeError("smoke_quality_failed")
         else:
             result={"job_id":req["job_id"],"revision_key":req["revision_key"],"model":MODEL,"provider":provider,"items":rows}
-            bridge("modal_qa_submit",args.job_id,result=result)
+            applied=bridge("modal_qa_submit",args.job_id,result=result)
         print("MODAL_QA_SUCCESS valid_items="+str(len(rows)),flush=True)
-        if args.mode=="period_job":
-            # The QA receipt is already applied. Best-effort refill must not
-            # turn a successful result into a failed job or replay inference.
-            try:
-                refill=bridge("modal_qa_refill_period","",task_id="P267")
-                print("MODAL_QA_REFILL "+("queued" if (refill.get("result") or {}).get("queued") else "no_queue"),flush=True)
-            except Exception:
-                print("MODAL_QA_REFILL_DEFERRED scheduler_fallback",flush=True)
+        if args.mode in {"job","period_job"}:
+            continue_after_qa(req,applied,args.mode)
     except Exception as exc:
         code=str(exc)
         allowed={"modal_budget_guard_stop","free_gemma_unavailable","modal_api_missing","modal_credentials_not_configured",

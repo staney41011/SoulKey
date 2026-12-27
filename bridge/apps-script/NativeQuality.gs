@@ -694,7 +694,7 @@ function soulkeyNextQATick(){
     if(!outcome.reviewed&&!outcome.queued){
       soulkeyNextHeartbeat_("qa",
         outcome.reason==="blocked_requires_review"?"blocked":"completed",
-        "scheduled",JSON.stringify(outcome.blockers||[]));
+        "scheduled",JSON.stringify({reason:outcome.reason||"no_pending",blockers:outcome.blockers||[]}));
       return {ok:true,batches:outcomes.length,
         reviewed:outcomes.reduce(function(n,x){
           return n+Number(x.reviewed||0);

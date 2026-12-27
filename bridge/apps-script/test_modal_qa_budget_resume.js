@@ -40,6 +40,19 @@ propsMap.delete("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1");
 assert.equal(ctx.skModalQARefillPeriod_("P267").reason,"modal_qa_dispatched");
 assert.equal(refillCalls,1);
 console.log("PASS scoped refill respects active period and budget cooldown");
+propsMap.set("SOULKEY_ACTIVE_PRODUCTION_PERIOD","268");
+ctx.soulkeyNextQAOneBatch_=(task,lang,revision,period)=>{assert.equal(period,268);refillCalls++;return {ok:true,reason:"modal_qa_dispatched",queued:1}};
+assert.equal(ctx.skModalQARefillPeriod_("P267").ok,false);
+assert.equal(ctx.skModalQARefillPeriod_("P269").ok,false);
+assert.equal(ctx.skModalQARefillPeriod_("P0268").ok,false);
+propsMap.set("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1",String(Date.now()+600000));
+assert.equal(ctx.skModalQARefillPeriod_("P268").reason,"modal_qa_budget_or_retry_cooldown");
+assert.equal(refillCalls,1);
+propsMap.delete("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1");
+assert.equal(ctx.skModalQARefillPeriod_("P268").reason,"modal_qa_dispatched");
+assert.equal(refillCalls,2);
+propsMap.set("SOULKEY_ACTIVE_PRODUCTION_PERIOD","267");
+console.log("PASS future exact active-period bounded refill");
 
 propsMap.set("SOULKEY_MODAL_QA_PAUSE_UNTIL_V1",String(Date.now()+86400000));
 report={task_id:"P267-L01",lang:"id",source_file_id:"source",last_error:"modal_budget_guard_stop",

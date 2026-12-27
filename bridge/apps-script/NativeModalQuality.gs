@@ -216,7 +216,7 @@ function skModalQASelect_(lesson,lang,draft,audits,decisions,now){
     return Number(!!x)-Number(!!y)||Number(x&&x.repair_attempts||0)-Number(y&&y.repair_attempts||0)||
       pos[String(a.id)]-pos[String(b.id)];
   });
-  return eligible.slice(0,[266,267].includes(Number(lesson.period))?SK_MODAL_QA_MAX_ITEMS:48).map(function(a){
+  return eligible.slice(0,Number(lesson.period)>=266?SK_MODAL_QA_MAX_ITEMS:48).map(function(a){
     const key=String(a.id),d=decisions[key]||{},ix=pos[key];
     const context=[ix-1,ix+1].filter(function(i){return i>=0&&i<lesson.segments.length;}).map(function(i){
       const neighbor=lesson.segments[i];
@@ -252,7 +252,7 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
   const parallel=skModalP267Parallel_(lesson,jobs);
   const capacity=parallel?2:sprint&&jobs.every(function(x){return /^P266-L\d+$/.test(x.task);})?SK_MODAL_P266_PARALLEL:1;
   if(jobs.length>=capacity)return {ok:true,reviewed:0,reason:"modal_qa_capacity_full"};
-  if(sprint&&Number((old.modal_job||{}).retry_after_ms||0)>now)return null;
+  if(Number((old.modal_job||{}).retry_after_ms||0)>now)return null;
   const decisions=old.decisions||{};
   const items=skModalQASelect_(lesson,lang,draft.draft,audits,decisions,now);
   if(!items.length)return null;
@@ -309,15 +309,18 @@ function skModalQADispatch_(lesson,lang,draft,old,review,audits){
 // extra Apps Script trigger allowance. The ordinary scheduler remains fallback.
 function skModalQARefillPeriod_(scope){
   const props=PropertiesService.getScriptProperties();
-  if(scope!=="P267"||Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))!==267||
-     soulkeyNextNow_().slice(0,7)!=="2026-12"||!skModalQAReady_())
+  const match=String(scope||"").match(/^P([0-9]+)$/);
+  const period=match?Number(match[1]):0;
+  if(period<267||String(scope)!=="P"+period||
+     Number(props.getProperty("SOULKEY_ACTIVE_PRODUCTION_PERIOD"))!==period||
+     (period===267&&soulkeyNextNow_().slice(0,7)!=="2026-12")||!skModalQAReady_())
     return {ok:false,stage:"native_sheets",reason:"outside_active_period"};
-  if(typeof skP267DirectAudio_==="function"&&skP267DirectAudio_("P267-L01"))return {ok:true,stage:"native_sheets",reason:"p267_direct_audio_no_ai_qa"};
+  if(period===267&&typeof skP267DirectAudio_==="function"&&skP267DirectAudio_("P267-L01"))return {ok:true,stage:"native_sheets",reason:"p267_direct_audio_no_ai_qa"};
   if(Number(props.getProperty(SK_MODAL_QA_PAUSE)||0)>Date.now())
     return {ok:true,stage:"native_sheets",reason:"modal_qa_budget_or_retry_cooldown"};
   // The normal batch path takes the script lock, checks the exact source,
   // active same-lane leases, total capacity, cooldown, and current revision.
-  const r=soulkeyNextQAOneBatch_(null,null,null,267);
+  const r=soulkeyNextQAOneBatch_(null,null,null,period);
   return {ok:!!r.ok,stage:"native_sheets",mode:"modal_qa_refill_period",reason:r.reason||r.error||"",
     result:{ok:!!r.ok,reason:r.reason||r.error||"",queued:Number(r.queued||0),task:r.task||"",lang:r.lang||""}};
 }
@@ -395,7 +398,9 @@ function skModalQAWorker_(action,p){
     old.last_error="";old.updated_at=soulkeyNextNow_();old.modal_job.state="applied";old.modal_job.processed=processed;
     writeTextFile_(folder,skModalQAReportName_(job.lang),JSON.stringify(old,null,2),"application/json");
     skModalQARemoveJob_(props,job.job_id);wake=true;
-    return {ok:true,processed:processed,progress:old.summary.model_reviewed_complete+"/"+old.summary.model_review_required};
+    return {ok:true,processed:processed,
+      approved:skNQReportApproved_(lesson,old),
+      progress:old.summary.model_reviewed_complete+"/"+old.summary.model_review_required};
   }finally{
     lock.releaseLock();
     if(wake&&typeof soulkeyNextWake_==="function")soulkeyNextWake_("modal_qa_result");

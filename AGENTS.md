@@ -65,3 +65,8 @@ The owner explicitly requires: **Never stop at a GitHub commit when changing App
 - P267 lesson 1 follow-up: Khmer and Thai explicit local digits must compare by their exact numeric value; source 7-Eleven permits the known Thai brand spelling, and a standalone English ten may match a Thai explicit 10 only at equal occurrence counts. Do not approve changed values. One early QA retry for the five verified format false positives preserves all other cooldowns and requires actual model results.
 
 - Owner decision 2026-12-27 00:51 Taipei supersedes the P267 QA requirement only for this period: direct complete translations to TTS; stop new AI semantic QA, preserve existing approved outputs, label all other generated audio as initial translation / unverified, retain exact source, waveform, playback and viewer-only proof. Sequential lesson gate uses verified delivery (formal or explicitly authorized unverified audio), not automatic formal approval. No new paid QA usage; P268+ resumes normal QA.
+
+## 第268期起：交付效率與費用保護（2026-12-27）
+- 依[第267期交付檢討](translation-system/P267_POSTMORTEM.md)執行：本期24/24已交付，直接配音例外只限P267。任何下一期先核對實際課表、英文來源、預算、審核權限及交付期限。
+- 每堂依序交付；正常QA改用已支持的96段上限，已批准的結果立即觸發配音，工作完成只補派當前期下一個合法QA工作；保留單槽及實際預算檢查、冷卻、精確版本和5分鐘watchdog。不得將一次失敗或逾時視為需要重跑已存在的TTS。
+- 只有完整回存、播放與權限證明才視為交付；若預算、期限或來源阻礙，提早回報而不是讓操作者重試或等待到深夜。未經授權不得增加實付、不使用Google AI API、不自動將初譯改稱正式驗收。

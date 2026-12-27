@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
-from modal_qa_worker import explicit_qa_scope, check_qa_budget, budgeted_model, sprint_p267_direct_audio
+from modal_qa_worker import explicit_qa_scope, check_qa_budget, budgeted_model, sprint_p267_direct_audio, continue_after_qa
 
 class PeriodBudgetTest(unittest.TestCase):
     def test_exact_month_and_period(self):
@@ -59,6 +59,22 @@ class PeriodBudgetTest(unittest.TestCase):
             assert all(c.args==("p267_direct_audio_batch","") and c.kwargs=={"task_id":"P267"} for c in bridge.call_args_list)
             gpu.assert_not_called()
             sleep.assert_called_once_with(40)
+    def test_future_qa_completion_handoff(self):
+        req={"task_id":"P268-L03","language":"es"}
+        with patch("modal_qa_worker.bridge",return_value={"result":{"queued":1}}) as bridge:
+            continue_after_qa(req,{"approved":True},"job")
+            self.assertEqual([c.args[0] for c in bridge.call_args_list],["modal_qa_refill_period","audio"])
+            self.assertEqual(bridge.call_args_list[0].kwargs["task_id"],"P268")
+            self.assertEqual(bridge.call_args_list[1].kwargs,{"task_id":"P268-L03","lang":"es"})
+        with patch("modal_qa_worker.bridge",return_value={}) as bridge:
+            continue_after_qa(req,{"approved":False},"job")
+            self.assertEqual(bridge.call_count,1)
+        with patch("modal_qa_worker.bridge",side_effect=RuntimeError("bridge_rejected")) as bridge:
+            continue_after_qa(req,{"approved":True},"job")
+            self.assertEqual(bridge.call_count,1)
+        with patch("modal_qa_worker.bridge") as bridge:
+            continue_after_qa({"task_id":"P267-L01","language":"es"},{"approved":True},"job")
+            bridge.assert_not_called()
     def test_only_explicit_real_job_enters_model(self):
         with patch.dict("os.environ",{},clear=True),patch("modal_qa_worker.explicit_qa_scope",return_value=True),patch("modal_qa_worker.run_model",return_value=[1]) as run:
             self.assertEqual(budgeted_model({"task_id":"P267-L01"}),([1],"modal"))
