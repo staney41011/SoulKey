@@ -94,7 +94,7 @@ function doGet(e) {
     audio_delivery_policy: "bounded-exact-batch-v2",
     status_sheet: STATUS_SHEET_NAME,
     web_job_workflow: WORKFLOW_WEB_JOB,
-    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true
+    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true, course_bundle_sources: true
   });
 }
 
@@ -1081,7 +1081,7 @@ function doPost(e) {
         sheet: STATUS_SHEET_NAME,
         rows: Math.max(0, sheet.getLastRow() - 1),
         youtube_cookies_configured: !!props.getProperty("YOUTUBE_COOKIES_B64"),
-        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true,
+        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true, course_bundle_sources: true,
         server_time: new Date().toISOString()
       });
     }
@@ -1191,7 +1191,7 @@ function bridgeRequest(request) {
         sheet: STATUS_SHEET_NAME,
         rows: Math.max(0, sheet.getLastRow() - 1),
         youtube_cookies_configured: !!props.getProperty("YOUTUBE_COOKIES_B64"),
-        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true,
+        bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true, course_bundle_sources: true,
         server_time: new Date().toISOString()
       };
     }
@@ -1264,7 +1264,7 @@ function bridgeRequest(request) {
       return {
         source: "soulkey-bridge",
         type: "tasks_result",
-        ok: true, english_source_choice: true,
+        ok: true, english_source_choice: true, course_bundle_sources: true,
         tasks: readTasks_(),
         server_time: new Date().toISOString()
       };
@@ -1517,7 +1517,7 @@ function workerRuntime_(nonce) {
     gemini_api_key: String(props.getProperty("GEMINI_API_KEY") || ""),
     nvidia_api_key: String(props.getProperty("NVIDIA_API_KEY") || ""),
     youtube_cookies_b64: String(props.getProperty("YOUTUBE_COOKIES_B64") || ""),
-    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true,
+    bridge_protocol: BRIDGE_PROTOCOL_VERSION, bridge_client_transport: "top-postmessage-v1", bridge_review_final_transport: "drive-authoritative-v1", drive_source_editor: true, cc_source_editor: true, english_source_choice: true, course_bundle_sources: true,
     expires_at: job.expires_at
   };
 }
@@ -4185,13 +4185,17 @@ function upsertTasks_(items) {
       do {
         maxUid += 1;
         uid = "SKC-" + String(maxUid).padStart(6, "0");
-      } while (uidOwner[uid]);
+      } while (uidOwner[uid] || reservedSourceUids.has(uid));
       return uid;
     };
 
     const saved = [];
+    const sourcePlans = items.slice(0,20).map(function(item){
+      return soulkeyPrepareCourseSources_(item);
+    });
+    const reservedSourceUids = soulkeyCourseSourceUids_(sourcePlans.some(Boolean));
 
-    items.slice(0, 20).forEach(function(item) {
+    items.slice(0, 20).forEach(function(item,itemIndex) {
     let requestedId = String(item.id || item.task_id || "").trim();
     const period = Number(item.period || 0);
     const lesson = String(item.lesson || "").trim();
@@ -4201,10 +4205,6 @@ function upsertTasks_(items) {
     if (!requestedId || !period || !lesson || !url) {
       throw new Error("任務缺少 id / period / lesson / url");
     }
-
-    // Only provision folders for the requested lesson. New periods must not
-    // perform 28 Drive folder calls before their first task can be registered.
-    ensurePeriodStructure_(period, Number((lesson.match(/\d+/) || [])[0]) || null);
 
     let existingRow = byId[requestedId] || null;
     if (existingRow) {
@@ -4224,6 +4224,10 @@ function upsertTasks_(items) {
       }
     }
 
+    const sourcePlan=sourcePlans[itemIndex];
+    if(existingRow && sourcePlan) throw new Error("course_already_registered_refresh");
+    // Folder creation is deferred until after supplied-source validation.
+    ensurePeriodStructure_(period, Number((lesson.match(/\d+/) || [])[0]) || null);
     const id = requestedId;
     let row = existingRow
       ? sheet.getRange(existingRow, 1, 1, TASK_TOTAL_COLUMNS).getValues()[0]
@@ -4283,8 +4287,20 @@ function upsertTasks_(items) {
     if (existingRow) {
       sheet.getRange(existingRow, 1, 1, TASK_TOTAL_COLUMNS).setValues([row]);
     } else {
-      sheet.appendRow(row);
-      byId[id] = sheet.getLastRow();
+      // Register and verify both sources BEFORE making a task visible to workers.
+      // A reserved UID cannot refer to existing source rows.
+      const rollback=soulkeyWriteNewCourseSources_(sourcePlan,chosenUid,period,lesson);
+      try{
+        sheet.appendRow(row);
+        byId[id] = sheet.getLastRow();
+        SpreadsheetApp.flush();
+      }catch(e){
+        // If the task append outcome is uncertain, preserve the source registrations.
+        let absent=false;
+        try{absent=!sheet.getDataRange().getValues().some(function(r){return String(r[0]||"")===id;});}catch(_){}
+        if(absent)rollback();
+        throw e;
+      }
     }
 
     if (!existingRow) {
@@ -4300,7 +4316,10 @@ function upsertTasks_(items) {
       lesson: lesson,
       url: url,
       english_source: row[TASK_COL.english_source] || "",
-      created: !existingRow
+      created: !existingRow,
+      sources_saved: !!sourcePlan,
+      drive_source_configured: !!(sourcePlan&&sourcePlan.drive),
+      cc_source_configured: !!(sourcePlan&&sourcePlan.cc)
     });
     });
     SpreadsheetApp.flush();
@@ -7487,9 +7506,82 @@ function soulkeyRecoverChineseAudio_(id,apply,retire){
  * The registry's stable course UID and video ID match the Modal worker.
  * No OAuth credentials, public-sharing changes or automatic source dispatch.
  */
+/** Validate all creation-source inputs before any course or dispatch exists. */
+function soulkeyPrepareCourseSources_(item){
+  const drive=String(item.drive_source_url||"").trim(),cc=String(item.cc_source_url||"").trim();
+  if(!drive&&!cc)return null;
+  const video=soulkeyDriveSourceVideoId_(item.url||item.youtube_url);
+  if(!video)throw new Error("course_identity_invalid");
+  const parsed=soulkeyDriveSourceParse_(drive),canonical=soulkeyCcSourceCanonical_(cc);
+  if(parsed.id){
+    let file;
+    try{file=parsed.key?DriveApp.getFileByIdAndResourceKey(parsed.id,parsed.key):DriveApp.getFileById(parsed.id);}
+    catch(_){throw new Error("drive_file_access_denied");}
+    const mime=String(file.getMimeType()||""),size=Number(file.getSize());
+    if(file.isTrashed()||! /^(audio|video)\//.test(mime)||!(size>0&&size<=3*1024*1024*1024))
+      throw new Error("drive_file_not_supported");
+  }
+  return {video:video,drive:parsed.url,cc:canonical};
+}
+function soulkeyCourseSourceRegistry_(name){
+  const s=getSheetByName_(name),rows=s.getDataRange().getDisplayValues();
+  const headers=name==="原始影片來源"?["課程唯一編號","期數／堂次","YouTube 影片 ID","Google Drive 原始影片網址（貼在此欄）"]:
+    ["課程唯一編號","設定時堂次","原始YouTube影片ID","CC字幕來源網址"];
+  if(!rows.length||headers.some(function(h,i){return h&&rows[0][i]!==h;}))
+    throw new Error("source_registry_schema_invalid");
+  return {sheet:s,rows:rows};
+}
+function soulkeyCourseSourceUids_(required){
+  const reserved=new Set();
+  ["原始影片來源","CC字幕來源"].forEach(function(name){
+    let reg;
+    try{reg=soulkeyCourseSourceRegistry_(name);}catch(e){if(required)throw e;return;}
+    reg.rows.slice(1).forEach(function(r){
+      if(r[0])reserved.add(String(r[0]).trim());
+    });
+  });
+  return reserved;
+}
+function soulkeyWriteNewCourseSources_(plan,uid,period,lesson){
+  const writes=[];
+  const rollback=function(){
+    writes.slice().reverse().forEach(function(w){
+      try{
+        const range=w.sheet.getRange(w.index,1,1,4),actual=range.getDisplayValues()[0];
+        if(actual.every(function(x,i){return String(x)===String(w.values[i]);}))range.clearContent();
+      }catch(_){}
+    });
+    SpreadsheetApp.flush();
+  };
+  if(!plan)return function(){};
+  try{
+    const entries=[["原始影片來源",plan.drive],["CC字幕來源",plan.cc]].filter(function(v){return v[1];});
+    // Both registries must be valid and have a free slot before writing either.
+    const targets=entries.map(function(e){
+      const reg=soulkeyCourseSourceRegistry_(e[0]);
+      if(reg.rows.some(function(r){return String(r[0]||"").trim()===uid;}))
+        throw new Error("duplicate_source_registration");
+      const index=reg.sheet.getLastRow()+1;
+      if(index>reg.sheet.getMaxRows())throw new Error("registry_capacity_reached");
+      return {sheet:reg.sheet,index:index,values:[uid,"第"+period+"期 "+lesson,plan.video,e[1]]};
+    });
+    targets.forEach(function(w){
+      writes.push(w);
+      w.sheet.getRange(w.index,1,1,4).setValues([w.values]);
+    });
+    SpreadsheetApp.flush();
+    writes.forEach(function(w){
+      const actual=w.sheet.getRange(w.index,1,1,4).getDisplayValues()[0];
+      if(actual.some(function(v,i){return String(v)!==String(w.values[i]);}))
+        throw new Error("central_save_unconfirmed");
+    });
+    return rollback;
+  }catch(e){rollback();throw e;}
+}
+
 function soulkeyDriveSourceVideoId_(url) {
   const text=String(url||"").trim();
-  const m=/^https:\/\/(?:www\.)?(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|live\/))([A-Za-z0-9_-]{11})(?:[?&#/]|$)/i.exec(text);
+  const m=/^https:\/\/(?:www\.|m\.)?(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|live\/))([A-Za-z0-9_-]{11})(?:[?&#/]|$)/i.exec(text);
   return m?m[1]:"";
 }
 function soulkeyDriveSourceParse_(raw) {

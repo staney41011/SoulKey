@@ -15,6 +15,7 @@ let bridgeProtocolVersion = 0;
 let bridgeDriveSourceEditor=false;
 let bridgeCcSourceEditor=false;
 let bridgeEnglishSourceChoice=false;
+let bridgeCourseBundleSources=false;
 const REVIEW_CACHE_BASE = String(cfg.reviewCacheBaseUrl || "https://raw.githubusercontent.com/staney41011/SoulKey/main/studio-review-cache").replace(/\/$/,"");
 const ZH_RENDER_BATCH = 80;
 let bridgeClientReady = false;
@@ -3167,14 +3168,23 @@ const driveSourcePending=new Map();
 function driveSourceMessage(i,text){
   document.getElementById("drive-source-status-"+i).textContent=text;
 }
+function resetCreationSourceField(i,kind){
+  const period=Number(document.getElementById("period").value)||0;
+  const existing=taskAtSchedulePosition(period,i);
+  const input=document.getElementById(kind+"-source-url-"+i);
+  const button=document.getElementById(kind+"-source-save-"+i);
+  const fresh=bridgeAuthenticated&&bridgeCourseBundleSources&&!existing&&period>0;
+  const slot=fresh?period+"/"+i:"";
+  if(!fresh||input.dataset.creationSlot!==slot)input.value="";
+  input.dataset.creationSlot=slot;
+  input.disabled=!fresh;button.disabled=true;button.hidden=fresh;
+  document.getElementById(kind+"-source-status-"+i).textContent=fresh?"建立課程時一併儲存":"尚未讀取";
+}
 function resetDriveSourceEditor(){
   for(const pending of driveSourcePending.values())window.clearTimeout(pending.timer);
   driveSourcePending.clear();driveSourceRows.clear();
   for(let i=1;i<=4;i++){
-    const input=document.getElementById("drive-source-url-"+i);
-    input.value="";input.disabled=true;
-    document.getElementById("drive-source-save-"+i).disabled=true;
-    driveSourceMessage(i,"尚未讀取");
+    resetCreationSourceField(i,"drive");
   }
 }
 function driveSourceRequest(i,action,fields){
@@ -3210,10 +3220,10 @@ function refreshDriveSourceEditor(){
     return;
   }
   document.getElementById("drive-source-interim").hidden=true;
-  state.textContent="設定已建立的課程；只在中央確認後顯示已儲存。";
+  state.textContent="新課程一次填好三個來源；已建立課程可另行修改。只在中央確認後顯示已儲存。";
   for(let i=1;i<=4;i++){
-    if(!driveSourceRequest(i,"drive_source_get",{}))
-      driveSourceMessage(i,"請先建立此堂課程");
+    if(taskAtSchedulePosition(period,i)&&!driveSourceRequest(i,"drive_source_get",{}))
+      driveSourceMessage(i,"中央任務尚未確認");
   }
 }
 function receiveDriveSourceResult(data){
@@ -3274,10 +3284,7 @@ function resetCcSourceEditor(){
   for(const x of ccSourcePending.values())window.clearTimeout(x.timer);
   ccSourcePending.clear();ccSourceRows.clear();
   for(let i=1;i<=4;i++){
-    const input=document.getElementById("cc-source-url-"+i);
-    input.value="";input.disabled=true;
-    document.getElementById("cc-source-save-"+i).disabled=true;
-    ccSourceMessage(i,"尚未讀取");
+    resetCreationSourceField(i,"cc");
   }
 }
 function ccSourceRequest(i,action,fields){
@@ -3303,8 +3310,9 @@ function refreshCcSourceEditor(){
   if(!bridgeAuthenticated||!bridgeCcSourceEditor){
     state.textContent="CC 來源設定需中央控制中心連線及新版支援，目前不可儲存。";return;
   }
-  state.textContent="可為已建立的課程另設 CC 來源；留空不指定其他影片。此設定不會自動抓字幕。";
-  for(let i=1;i<=4;i++)if(!ccSourceRequest(i,"cc_source_get",{}))ccSourceMessage(i,"請先建立此堂課程");
+  state.textContent="CC 來源可與播放影片不同；留空使用播放影片。新課程隨建課一起儲存。";
+  const period=Number(document.getElementById("period").value);
+  for(let i=1;i<=4;i++)if(taskAtSchedulePosition(period,i)&&!ccSourceRequest(i,"cc_source_get",{}))ccSourceMessage(i,"中央任務尚未確認");
 }
 function receiveCcSourceResult(data){
   const p=ccSourcePending.get(data.request_id);
@@ -3358,9 +3366,11 @@ document.getElementById("task-form").addEventListener("submit",async e=>{
     .map(i=>({
       lessonNo:i,
       english_source:document.getElementById("english-source-"+i)?.value,
-      url:document.getElementById("youtube-url-"+i).value.trim()
+      url:document.getElementById("youtube-url-"+i).value.trim(),
+      drive_source_url:document.getElementById("drive-source-url-"+i)?.value?.trim()||"",
+      cc_source_url:document.getElementById("cc-source-url-"+i)?.value?.trim()||""
     }))
-    .filter(x=>x.url);
+    .filter(x=>x.url||x.drive_source_url||x.cc_source_url);
 
   if(!period || period<1){
     alert("請先填入正確的期數。");
@@ -3407,12 +3417,28 @@ document.getElementById("task-form").addEventListener("submit",async e=>{
     alert("尚未確認控制中心支援英文來源選擇，請重新連線後再建立課程。");
     return;
   }
+  const bundles=newEntries.filter(e=>e.drive_source_url||e.cc_source_url);
+  if(bundles.length && (typeof bridgeCourseBundleSources==="undefined"||!bridgeCourseBundleSources)){
+    alert("中央尚未支援建課同時儲存來源，請重新連線。");return;
+  }
+  for(const entry of bundles){
+    for(const [kind,value] of [["drive",entry.drive_source_url],["cc",entry.cc_source_url]]){
+      if(!value)continue;
+      try{
+        const u=new URL(value);
+        const allowed=kind==="drive"?["drive.google.com"]:["youtu.be","www.youtu.be","youtube.com","www.youtube.com","m.youtube.com"];
+        if(u.protocol!=="https:"||!allowed.includes(u.hostname)||u.username||u.password||u.port)throw Error("invalid");
+      }catch(_){alert("第"+entry.lessonNo+"堂來源網址無效，請確認。");return;}
+    }
+  }
   const created=entries.map(entry=>{
     const existing=taskAtSchedulePosition(period,entry.lessonNo);
     return {
       id:existing?.id || availableLegacyTaskId(period,entry.lessonNo),
       period, lesson:"第"+entry.lessonNo+"堂", url:entry.url,
-      ...(existing?{}:{english_source:entry.english_source}),
+      ...(existing?{}:{english_source:entry.english_source,
+        ...(entry.drive_source_url?{drive_source_url:entry.drive_source_url}:{}),
+        ...(entry.cc_source_url?{cc_source_url:entry.cc_source_url}:{})}),
       note:note || existing?.note || "", course_uid:existing?.course_uid || ""
     };
   });
@@ -5533,6 +5559,7 @@ window.addEventListener("message",event=>{
       bridgeDriveSourceEditor=false;
       bridgeCcSourceEditor=false;
       bridgeEnglishSourceChoice=false;
+      bridgeCourseBundleSources=false;
       resetCcSourceEditor();
       resetDriveSourceEditor();
       confirmedRemoteTaskIds.clear();
@@ -5585,6 +5612,10 @@ window.addEventListener("message",event=>{
         for(const entry of pending.entries){
           const field=document.getElementById("youtube-url-"+entry.lessonNo);
           if(field && field.value.trim()===entry.url) field.value="";
+          for(const [kind,key] of [["drive","drive_source_url"],["cc","cc_source_url"]]){
+            const sourceField=document.getElementById(kind+"-source-url-"+entry.lessonNo);
+            if(sourceField&&sourceField.value.trim()===entry[key])sourceField.value="";
+          }
         }
         const noteField=document.getElementById("task-note");
         if(noteField && noteField.value.trim()===pending.note) noteField.value="";
@@ -5600,14 +5631,17 @@ window.addEventListener("message",event=>{
           ? ("\n新課程："+fresh+" 堂；中文逐字稿已自動啟動："+started+
             " 堂"+(pending?"；等待自動重試："+pending+" 堂。":"。"))
           : "\n原有課程已同步，沒有重複啟動中文辨識。";
-        const sources=saved.filter(x=>x.created).map(x=>x.lesson+"　"+englishSourceLabel(x.english_source));
+        const sources=saved.filter(x=>x.created).map(x=>x.lesson+"　"+englishSourceLabel(x.english_source)+
+          (x.drive_source_configured?"・原始影片已儲存":"")+(x.cc_source_configured?"・指定 CC 來源已儲存":""));
         alert("Google Sheets 已確認儲存 "+saved.length+" 堂課。"+status+
           (sources.length?"\n"+sources.join("\n"):""));
         window.setTimeout(()=>requestTaskStatuses(),500);
       }
     }else{
       clearCourseSavePending();
-      alert("中央控制表未確認儲存："+String(data.message||data.error||"未知錯誤")+"。請重新連線查閱中央課程清單。");
+      const code=String(data.message||data.error||"未知錯誤");
+      const errors={drive_file_access_denied:"Google Drive 原始影片無法讀取，請核對權限",drive_file_not_supported:"原始影片必須是未刪除的影音檔且不超過 3GB",invalid_google_drive_file_link:"原始影片必須是有效 Google Drive 單一檔案網址",invalid_cc_youtube_url:"CC 字幕來源需有效 YouTube 影片網址",course_identity_invalid:"播放影片網址無效",course_already_registered_refresh:"課程已建立，請重新讀取後檢查來源"};
+      alert("中央控制表未確認儲存："+(errors[code]||code)+"。請核對輸入與中央課程清單。");
       renderTasks();
     }
   }
@@ -5621,8 +5655,10 @@ window.addEventListener("message",event=>{
       }
       bridgeAuthenticated=true; // first verified central snapshot
       bridgeEnglishSourceChoice=data.english_source_choice===true;
+      const bundleChanged=bridgeCourseBundleSources!==(data.course_bundle_sources===true);
+      bridgeCourseBundleSources=data.course_bundle_sources===true;
       mergeRemoteTasks(data.tasks||[]);
-      if(currentView==="new-task")updateTaskCodes();
+      if(currentView==="new-task"){updateTaskCodes();if(bundleChanged)refreshDriveSourceEditor();}
       openRegisteredReviewLink();
       window.SoulKeyNativeUI?.requestPeriod(jsonpBridgeRequest);
       jsonpBridgeRequest({action:"glossary_list"});
@@ -6235,7 +6271,9 @@ window.addEventListener("message",event=>{
       bridgeDriveSourceEditor=data.drive_source_editor===true;
       const ccCapabilityChanged=bridgeCcSourceEditor!==(data.cc_source_editor===true);
       bridgeCcSourceEditor=data.cc_source_editor===true;
-      if((driveCapabilityChanged||ccCapabilityChanged)&&currentView==="new-task")refreshDriveSourceEditor();
+      const bundleChanged=bridgeCourseBundleSources!==(data.course_bundle_sources===true);
+      bridgeCourseBundleSources=data.course_bundle_sources===true;
+      if((driveCapabilityChanged||ccCapabilityChanged||bundleChanged)&&currentView==="new-task")refreshDriveSourceEditor();
       const protocolOk=bridgeProtocolVersion>=REQUIRED_BRIDGE_PROTOCOL;
       if(syncState){
         syncState.textContent=protocolOk ? "狀態表已連線" : "控制中心版本過舊";
