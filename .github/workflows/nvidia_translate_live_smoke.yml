@@ -6,18 +6,20 @@ on:
 permissions:
   contents: read
 jobs:
-  finalist:
+  three-round:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 9
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
         language: ["es","th","id","vi","km"]
+        mode: ["backfill2","round3"]
     env:
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       EVAL_LANG: ${{ matrix.language }}
+      EVAL_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/checkout@v4
-      - name: Internal language-specific finalist test
-        run: python translation-system/nvidia_language_finalist_trial.py
+      - name: Internal independent three-round comparison
+        run: python translation-system/nvidia_three_round_language_trial.py
