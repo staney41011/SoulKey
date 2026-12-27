@@ -36,3 +36,32 @@ Tested locale normalization includes localized digit/decimal grouping via
 existing checks plus explicit Thai Buddhist-era month/date equivalence. Other
 uncertain date expressions remain blocked or require semantic review.
 No formal quality claim for untested actual courses.
+
+## Capacity evidence and separate semantic QA prerequisite (2026-12-27)
+Existing synthetic 70-segment, 3,493-word run [52058199398](https://github.com/staney41011/SoulKey/actions/runs/52058199398), examined from the saved job logs without further API requests, used the same output ceilings as the four whole-article pilot lanes:
+
+| Language | Output cap | Completion tokens reported | Result |
+| --- | ---: | ---: | --- |
+| Spanish | 10,000 | 5,648 | 70/70, stop |
+| Thai | 14,000 | 10,237 | 70/70, stop |
+| Indonesian | 10,000 | Not returned | 70/70, stop |
+| Vietnamese | 12,000 | Not returned | 70/70, stop |
+| Khmer (whole-article test only) | 20,000 | Not returned | length limit, zero accepted rows |
+
+These are matching output caps, not proof that the actual worker, real course
+lengths, glossary overhead, or all content distributions will fit. Thai used
+73% of its cap; Indonesian/Vietnamese provider token usage was absent from
+the saved logs. Before enabling, estimate actual English Final length and
+provider context/output limits, account for the full bounded reservation plus
+possible exact-ID recovery batches, and avoid a whole-article attempt if the
+budget or length will not fit. Review exact runtime request settings and any
+batch fallback before dispatch; truncated invalid JSON is not partial
+accepted output. Recovery must use verified missing IDs without blindly
+resubmitting or spending beyond the approved reserve.
+
+The existing dispatcher also requires Modal semantic QA readiness before
+dispatching NVIDIA. Confirm it separately from NVIDIA's exact authorized
+endpoint, model IDs, pricing and balance. Previous P267 extra-charge approval
+and temporary QA bypass were period-specific, not carried forward. No new
+runtime change, provider call, or P267 data change was made in this evidence
+review.
