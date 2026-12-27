@@ -6,12 +6,29 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  compare:
     runs-on: ubuntu-latest
     timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        model:
+          - "google/gemma-3-4b-it"
+          - "moonshotai/kimi-k3.1-pro"
+          - "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+          - "nvidia/nemotron-3-ultra-550b-a55b"
+          - "nvidia/nemotron-3.5-bolt-e4b"
+          - "nvidia/nemotron-3.5-super-vl-120b-a12b"
+          - "poolside/laguna-xs-2.1"
+          - "stepfun-ai/step-5-preview"
+          - "thinkingmachines/inkling-2-mini"
+          - "thinkingmachines/inkling-2-small"
+          - "z-ai/glm-5.3-flash"
     env:
       NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      EVAL_MODEL: ${{ matrix.model }}
     steps:
       - uses: actions/checkout@v4
-      - name: NVIDIA same-fixture MiniMax and Nemotron trial
-        run: python translation-system/nvidia_five_language_trial.py
+      - name: Internal synthetic five-language evaluation
+        run: python translation-system/nvidia_catalog_five_language_trial.py
