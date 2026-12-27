@@ -35,4 +35,6 @@ jobs:
           node bridge/apps-script/test_auto_english_handoff.js
           node bridge/apps-script/test_native_english_translation.js
           node bridge/apps-script/test_modal_qa_budget_resume.js
+          node bridge/apps-script/test_nvidia_p268.js
+          python translation-system/tests/test_nvidia_p268_worker.py
           python translation-system/tests/test_modal_qa_period_budget.py
