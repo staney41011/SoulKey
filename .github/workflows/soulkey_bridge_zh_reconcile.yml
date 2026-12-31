@@ -9,6 +9,11 @@ on:
         required: false
         type: string
         default: ''
+      retry_p268_l01_local_repair:
+        description: Explicitly resume the existing unreviewed P268-L01 ASR after local QA deployment
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -22,6 +27,7 @@ jobs:
       BRIDGE_URL: https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec
       AUDIO_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
       TASK_ID: ${{ inputs.task_id || '' }}
+      RETRY_LOCAL: ${{ inputs.retry_p268_l01_local_repair || false }}
     steps:
       - name: Confirm anonymous Bridge access and resume pending Chinese only
         shell: bash
@@ -38,5 +44,13 @@ jobs:
             exit 1
           fi
           RESULT="$RUNNER_TEMP/soulkey-zh-reconcile.json"
+          if [[ "$RETRY_LOCAL" == true ]]; then
+            [[ "$TASK_ID" == P268-L01 ]] || { echo "::error::Local repair is restricted to the approved P268-L01 incident"; exit 1; }
+            curl -fsSL --max-time 120 -o "$RESULT" --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=zh_audio_recovery_status" --data-urlencode "native_sheets_task=$TASK_ID" "$BRIDGE_URL"
+            python -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result") or {}; print(json.dumps({"ok":d.get("ok"),"reason":r.get("reason")})); sys.exit(0 if d.get("ok") and r.get("reason")=="ready_for_dispatch" else 1)' "$RESULT"
+            curl -fsSL --max-time 120 -o "$RESULT" --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=zh_audio_recovery" --data-urlencode "native_sheets_task=$TASK_ID" "$BRIDGE_URL"
+            python -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result") or {}; print(json.dumps({"ok":d.get("ok"),"reason":r.get("reason"),"workflow_run_id":r.get("workflow_run_id")})); sys.exit(0 if d.get("ok") else 1)' "$RESULT"
+            exit 0
+          fi
           curl -fsSL --max-time 300 -o "$RESULT" --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=zh_pending" --data-urlencode "native_sheets_task=$TASK_ID" "$BRIDGE_URL"
           python -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); r=d.get("result") or {}; print(json.dumps({"ok":d.get("ok"),"reason":d.get("reason"),"started":r.get("started"),"pending":r.get("pending"),"duplicate":r.get("duplicate")})); sys.exit(0 if d.get("ok") else 1)' "$RESULT"

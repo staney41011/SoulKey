@@ -427,6 +427,9 @@ def main():
             if safe:
                 quality=validate_coverage(segments,duration)
         if safe:
+            if selected_model=="shooding/taiwan-breeze-asr-26":
+                from asr_segment_quality import ensure_clear
+                ensure_clear(segments)
             quality["duration_evidence"]=duration_basis
             quality["video_id"]=video_id
             print("[ZH SOURCE QA] "+json.dumps(quality),flush=True)

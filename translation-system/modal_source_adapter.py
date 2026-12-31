@@ -35,27 +35,32 @@ def use_free_cpu():
     except Exception:
         return True
 
-def cpu_verified(wav,task_id,ident,kind,linked,glossary):
+def load_cpu_asr(wav, glossary):
     import sys
-    from modal_client import validate_input
-    duration,digest=validate_input(task_id,wav)
     subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","-q",
                     "faster-whisper==1.2.1","av>=11,<19"],check=True,timeout=600)
     from faster_whisper import WhisperModel
     from faster_whisper.audio import decode_audio
-    from faster_whisper.vad import get_speech_timestamps,VadOptions
     from huggingface_hub import snapshot_download
-    from speech_coverage import METHOD
     model_path=snapshot_download(repo_id="shooding/taiwan-breeze-asr-26",revision=REV,
         allow_patterns=["model.bin","config.json","tokenizer.json","vocabulary.*","preprocessor_config.json"])
     audio=decode_audio(str(wav),sampling_rate=16000)
+    model=WhisperModel(model_path,device="cpu",compute_type="int8",
+        cpu_threads=min(4,os.cpu_count() or 2),local_files_only=True)
+    prompt="以下是臺灣繁體中文講課逐字稿。"+"、".join(str(x) for x in list(glossary)[:60])[:320]
+    return audio,model,prompt
+
+
+def cpu_verified(wav,task_id,ident,kind,linked,glossary):
+    from modal_client import validate_input
+    from speech_coverage import METHOD
+    duration,digest=validate_input(task_id,wav)
+    audio,model,prompt=load_cpu_asr(wav,glossary)
+    from faster_whisper.vad import get_speech_timestamps,VadOptions
     stamps=get_speech_timestamps(audio,VadOptions())
     proof={"method":METHOD,"sample_rate":16000,"sample_count":int(len(audio)),
            "task_id":task_id,"source_sha256":digest,
            "intervals":[[int(x["start"]),int(x["end"])] for x in stamps]}
-    model=WhisperModel(model_path,device="cpu",compute_type="int8",
-        cpu_threads=min(4,os.cpu_count() or 2),local_files_only=True)
-    prompt="以下是臺灣繁體中文講課逐字稿。"+"、".join(str(x) for x in list(glossary)[:60])[:320]
     stream,_=model.transcribe(audio,language="zh",beam_size=3,condition_on_previous_text=False,
                               initial_prompt=prompt,vad_filter=True)
     raw=[{"start":float(x.start),"end":float(x.end),"text":x.text.strip()} for x in stream if x.text.strip()]
@@ -72,6 +77,8 @@ def cpu_verified(wav,task_id,ident,kind,linked,glossary):
         q["qa"]={"version":"asr-cpu-gap-v1","speech_coverage":q["speech_coverage"],
                  "speech_coverage_with_tolerance":q["speech_coverage_with_tolerance"],
                  "approval":"structural_and_vad_checks_only"}
+    from asr_segment_quality import repair as repair_local
+    rows,q=repair_local(rows,duration,proof,audio,model,prompt,q)
     q.update(source_sha256=digest,model_revision=REV,source_type=kind,video_id=ident,
              asr_profile=profile,vad_proof=proof)
     if linked:
@@ -152,6 +159,12 @@ def transcribe_verified(drive, folders, task, duration, glossary):
             quality["qa"]={"version":"asr-gap-v1","speech_coverage":quality["speech_coverage"],
                            "speech_coverage_with_tolerance":quality["speech_coverage_with_tolerance"],
                            "approval":"structural_and_vad_checks_only"}
+        from asr_segment_quality import diagnose, repair as repair_local
+        if diagnose(rows):
+            # No extra paid GPU request. Use the existing verified waveform and
+            # pinned CPU model only when a local segment is suspect.
+            audio,model,prompt=load_cpu_asr(wav,glossary)
+            rows,quality=repair_local(rows,duration,speech_evidence,audio,model,prompt,quality)
         print("[TRANSCRIPT QA] "+json.dumps(quality["qa"],ensure_ascii=False),flush=True)
         quality.update(source_sha256=receipt["source_sha256"],vad_proof=speech_evidence,
                        model_revision=REV,source_type=kind,video_id=ident,asr_profile=profile)

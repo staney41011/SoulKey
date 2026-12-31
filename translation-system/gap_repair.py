@@ -11,8 +11,8 @@ MAX_TOTAL_SECONDS=90
 MAX_WINDOW_SECONDS=45
 MIN_MISSING_SECONDS=1.0
 
-def plan_windows(rows,duration,evidence,*,max_total_seconds=MAX_TOTAL_SECONDS):
-    if not MAX_TOTAL_SECONDS<=max_total_seconds<=150:
+def plan_windows(rows,duration,evidence,*,max_total_seconds=MAX_TOTAL_SECONDS,max_windows=MAX_WINDOWS):
+    if not MAX_TOTAL_SECONDS<=max_total_seconds<=300 or not MAX_WINDOWS<=max_windows<=10:
         raise ValueError('gap_repair_budget_out_of_range')
     q=measure(rows,duration,evidence)
     if not q["failed_checks"]:
@@ -32,7 +32,7 @@ def plan_windows(rows,duration,evidence,*,max_total_seconds=MAX_TOTAL_SECONDS):
         if w[1]-w[0]>MAX_WINDOW_SECONDS*RATE:
             raise RuntimeError("gap_repair_window_too_long")
         if w[1]-w[0]>=1600:chosen.append(w)
-    if not chosen or len(chosen)>MAX_WINDOWS or sum(b-a for a,b in chosen)>min(max_total_seconds,duration*.15)*RATE:
+    if not chosen or len(chosen)>max_windows or sum(b-a for a,b in chosen)>min(max_total_seconds,duration*.15)*RATE:
         raise RuntimeError("gap_repair_not_bounded")
     return chosen
 
@@ -80,10 +80,10 @@ def repair(rows,duration,evidence,task_id,digest):
     return merge_receipt(rows,duration,evidence,windows,receipt,task_id,digest,REV)
 
 def repair_cpu(rows,duration,evidence,task_id,digest,revision,audio,model,prompt):
-    """Re-decode at most 150 seconds of verified missing waveform on the existing CPU.
-    No GPU/API spend, no edits to accepted cues, and the same final QA gate.
+    """Re-decode bounded missing windows on the existing CPU (max 300s/15%).
+    At most ten 45-second windows; no GPU/API spend, no edits to accepted cues.
     """
-    windows=plan_windows(rows,duration,evidence,max_total_seconds=150)
+    windows=plan_windows(rows,duration,evidence,max_total_seconds=300,max_windows=10)
     if not windows:raise RuntimeError("gap_repair_not_required")
     print("[CPU GAP REPAIR] "+json.dumps({"windows":len(windows),"seconds":sum(b-a for a,b in windows)/RATE}),flush=True)
     added=[]

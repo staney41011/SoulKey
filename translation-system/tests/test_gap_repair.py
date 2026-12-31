@@ -50,6 +50,21 @@ class GapRepair(unittest.TestCase):
         e={**self.e,"sample_count":duration*16000,"intervals":[[0,duration*16000]]}
         with self.assertRaisesRegex(RuntimeError,"not_bounded"):plan_windows(rows,duration,e)
         self.assertEqual(len(plan_windows(rows,duration,e,max_total_seconds=150)),4)
+    def test_cpu_extended_gap_budget_remains_bounded(self):
+        duration=1826
+        holes=[(302,332),(362,392),(815,845),(1025,1055),(1175,1205),(1206,1235),(1356,1385),(1777,1807)]
+        from speech_coverage import difference
+        bounds=difference([(0,duration)],holes)
+        rows=[{"start":a,"end":b,"text":"source"} for a,b in bounds]
+        e={**self.e,"sample_count":duration*16000,"intervals":[[0,duration*16000]]}
+        with self.assertRaisesRegex(RuntimeError,"not_bounded"):
+            plan_windows(rows,duration,e,max_total_seconds=150)
+        windows=plan_windows(rows,duration,e,max_total_seconds=300,max_windows=10)
+        self.assertEqual(len(windows),8)
+        self.assertLessEqual(sum(b-a for a,b in windows)/16000,duration*.15)
+        with self.assertRaisesRegex(ValueError,"out_of_range"):
+            plan_windows(rows,duration,e,max_total_seconds=301,max_windows=10)
+
     def test_wrong_identity(self):
         self.receipt["source_sha256"]="b"*64
         with self.assertRaisesRegex(RuntimeError,"identity_mismatch"):self.merge()

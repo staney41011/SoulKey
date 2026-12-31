@@ -787,6 +787,16 @@ def main():
             fresh_runtime = fetch_runtime(args.bridge_url, args.runtime_nonce)
             if fresh_runtime.get("task_id") != args.task_id or fresh_runtime.get("stage") != "zh":
                 raise RuntimeError("中央中文任務已變更，停止校稿")
+            # Recover a raw draft produced before the local segment gate.
+            from asr_existing_repair import run_for_task as repair_existing_segments
+            def authorize_local_segment_repair():
+                fresh = fetch_runtime(args.bridge_url, args.runtime_nonce)
+                if (fresh.get("task_id") != args.task_id or fresh.get("stage") != "zh"
+                        or not fresh.get("google_access_token")):
+                    raise RuntimeError("central_local_repair_authorization_changed")
+                os.environ["GOOGLE_ACCESS_TOKEN"] = str(fresh["google_access_token"])
+            repair_existing_segments(args.task_id, authorize_local_segment_repair)
+            verify_asr_source_revision()
             polish_engine = run_polish_with_local_fallback()
             verify_zh_review_outputs()
             report(

@@ -55,6 +55,9 @@ jobs:
           python -m unittest discover -s translation-system/tests -p test_source_video_duration.py -v
           python -m unittest discover -s translation-system/tests -p test_gemini_text_id_repair.py -v
           python -m unittest discover -s translation-system/tests -p test_transcript_qa.py -v
+          python -m unittest discover -s translation-system/tests -p test_gap_repair.py -v
+          python -m unittest discover -s translation-system/tests -p test_asr_segment_quality.py -v
+          python -m unittest discover -s translation-system/tests -p test_asr_existing_repair.py -v
           python -m unittest discover -s translation-system/tests -p test_modal_cache_reuse.py -v
           python -m unittest discover -s translation-system/tests -p test_manual_zh_handoff.py -v
           python -m unittest discover -s translation-system/tests -p test_modal_polish_production.py -v
