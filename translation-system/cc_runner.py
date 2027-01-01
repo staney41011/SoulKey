@@ -157,7 +157,8 @@ def main():
             if strict_cc and fresh.get("english_source")!="youtube_cc":
                 raise RuntimeError("central_english_source_changed")
             os.environ["GOOGLE_ACCESS_TOKEN"]=fresh["google_access_token"]
-            matching=[row for row in read_values(sheets,SPREADSHEET_ID,TASK_SHEET_RANGE)
+            central_range=TASK_SHEET_RANGE.rsplit(":",1)[0]+":AA" if args.prefetch_only else TASK_SHEET_RANGE
+            matching=[row for row in read_values(sheets,SPREADSHEET_ID,central_range)
                       if row and str(row[0]).strip()==args.task_id]
             if len(matching)!=1 or len(matching[0])<21:
                 raise RuntimeError("central_caption_task_not_unique")
