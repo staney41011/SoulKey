@@ -566,6 +566,7 @@ jobs:
         env:
           SOULKEY_FREE_ONLY: '1'
           SOULKEY_MODAL_ZERO_SPEND_CONFIRMED: ${{ vars.SOULKEY_MODAL_ZERO_SPEND_CONFIRMED }}
+          SOULKEY_MODAL_ZH_PAID_AUTHORIZATION: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ZH_PAID_AUTHORIZATION || '' }}
           SOULKEY_MODAL_ENABLED: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && '1' || '0' }}
           MODAL_API: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_API || '' }}
           MODAL_TOKEN_ID: ${{ inputs.stage == 'zh' && vars.SOULKEY_MODAL_ENABLED == 'true' && secrets.MODAL_TOKEN_ID || '' }}

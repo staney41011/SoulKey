@@ -1,0 +1,47 @@
+name: P268 authorized serial Chinese polish recovery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: soulkey-p268-zh-polish-recovery
+  cancel-in-progress: false
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AUDIO_KEY: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+      AUTHORIZATION: ${{ vars.SOULKEY_MODAL_ZH_PAID_AUTHORIZATION }}
+      BRIDGE_URL: https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec
+    steps:
+      - name: Resume only verified P268 originals, serially
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$AUTHORIZATION" == "P268:2027-01:6" && "$(TZ=Asia/Taipei date +%Y-%m)" == "2027-01" && -n "$AUDIO_KEY" ]] || exit 1
+          health="$RUNNER_TEMP/p268-health.json"
+          curl -fsSL --max-time 30 -o "$health" "$BRIDGE_URL?action=bridge_preflight"
+          python -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("ok") and d.get("message")=="bridge-ready"' "$health"
+          result="$RUNNER_TEMP/p268-recovery.json"
+          for lesson in P268-L01 P268-L03 P268-L04; do
+            curl -fsSL --max-time 120 -o "$result" --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=zh_audio_recovery_status" --data-urlencode "native_sheets_task=$lesson" "$BRIDGE_URL"
+            python -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result") or {}; print("P268_RECOVERY_STATUS",sys.argv[2],r.get("reason")); assert d.get("ok") and r.get("reason")=="ready_for_dispatch"' "$result" "$lesson"
+            curl -fsSL --max-time 120 -o "$result" --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=zh_audio_recovery" --data-urlencode "native_sheets_task=$lesson" "$BRIDGE_URL"
+            child=$(python -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result") or {}; assert d.get("ok") and r.get("reason")=="recovery_dispatched"; n=str(r.get("workflow_run_id","")); assert n.isdigit(); print(n)' "$result")
+            echo "P268_POLISH_DISPATCHED $lesson $child"
+            completed=false
+            for attempt in $(seq 1 188); do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$child" --jq '.status + ":" + (.conclusion // "")')
+              if [[ "$state" == "completed:"* ]]; then
+                echo "P268_POLISH_TERMINAL $lesson $child $state"
+                [[ "$state" == "completed:success" ]] || exit 1
+                completed=true
+                break
+              fi
+              sleep 15
+            done
+            [[ "$completed" == true ]] || exit 1
+          done

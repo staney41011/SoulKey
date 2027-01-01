@@ -84,3 +84,6 @@ The owner explicitly requires: **Never stop at a GitHub commit when changing App
 ## 第268期試行長文翻譯（2026-12-27 使用者同意）
 - 已核定四語先試整篇、高棉語分批、遇到問題可回復的規格，見 [第268期試行方案](translation-system/P268_TRANSLATION_PILOT.md)。v191 已部署，使用者已確認NVIDIA正式生產授權，但新路徑仍預設pending，須在實際P268開期並核實帳務後才啟用；四語完整試驗不等於語義合格。見 [正式部署及開關文件](translation-system/P268_TRANSLATION_RUNTIME_READINESS.md)。
 - NVIDIA 免費 API 試用受內部評估條款限制，不得用於正式課程交付。需先確認生產服務授權或合法自部署模型、預算與測試結果；保留原流程，未確認不得正式切換或花費。
+
+## P268 Chinese polish recovery authorization (2027-01-02)
+- Owner explicitly approved at most US$6 additional actual Modal charges for P268 only; January 2027, exact registered L01/L03/L04 Chinese polish. Use live monthly billed and metered readings, US$5 then US$4 conservative reserves, US$6 net / US$34 metered ceilings, serial workers and existing bounded model/checkpoints. This is software protection, not a verified workspace hard cap; no blanket zero-spend assertion. Do not re-decode the verified original ASR, enable another model or spend for other periods.

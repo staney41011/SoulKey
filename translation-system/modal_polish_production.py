@@ -8,11 +8,35 @@ from modal_polish_contract import validate_input, verified_report, MODEL, REVISI
 from modal_polish_resume import digest
 
 
-def budget(modal, reserve):
+def explicit_paid_zh_scope(task_id, now=None):
+    """Only the three registered P268 Chinese jobs, January 2027 Taiwan time."""
+    from datetime import datetime, timezone, timedelta
+    now=now or datetime.now(timezone(timedelta(hours=8)))
+    return (task_id in ("P268-L01","P268-L03","P268-L04") and
+            now.strftime("%Y-%m")=="2027-01" and
+            os.environ.get("SOULKEY_MODAL_ZH_PAID_AUTHORIZATION")=="P268:2027-01:6")
+
+
+def budget(modal, reserve, task_id=None):
     from modal_client import check_budget
+    if explicit_paid_zh_scope(task_id):
+        # Owner approved up to $6 net for this period, not an account hard cap.
+        # Chinese jobs are globally serial. Reserve the bounded CPU+H200
+        # function runtime including startup, metering lag and storage margin.
+        # Never use the paid authorization to enable full ASR or other periods.
+        try:
+            summary=modal.Workspace.from_context().billing.summary()
+            used,billed,margin=Decimal(str(summary.metered_cost)),Decimal(str(summary.billed_cost)),Decimal(str(reserve))
+            if (not all(x.is_finite() for x in (used,billed,margin)) or
+                used<0 or billed<0 or billed>used or margin not in (Decimal("4"),Decimal("5")) or
+                billed+margin>Decimal("6") or used+margin>Decimal("34")):
+                raise ValueError()
+        except Exception:
+            raise RuntimeError("modal_budget_guard_stop") from None
+        print("MODAL_ZH_APPROVED_PAID_PERIOD_BUDGET guard_passed",flush=True)
+        return
     check_budget(modal, reserve=str(reserve))
-    # Retain at least $10 from the historically authorized $30 allowance.
-    # The verified zero-net-spend account limit is separately mandatory.
+    # The standard zero-net-spend mode is unchanged.
     summary = modal.Workspace.from_context().billing.summary()
     used = Decimal(str(summary.metered_cost))
     billed = Decimal(str(summary.billed_cost))
@@ -40,15 +64,22 @@ def run_compute(data):
     import modal
     from modal_auth import configure
     configure()
-    budget(modal, "5")
+    budget(modal, "5", data["task_id"])
     from modal_polish_compute import app, prepare_app, prepare, polish
     with prepare_app.run():
-        budget(modal, "5")
+        budget(modal, "5", data["task_id"])
         bounded_prepare(prepare)
-    budget(modal, "4")
+    budget(modal, "4", data["task_id"])
     with app.run():
-        budget(modal, "4")
-        return polish.remote(data)
+        budget(modal, "4", data["task_id"])
+        # Time-bound the call as well as the server-side function. Preserve
+        # the existing checkpoints if a deadline is hit; no blind retry.
+        call=polish.spawn(data)
+        try:
+            return call.get(timeout=1950)
+        except TimeoutError:
+            call.cancel()
+            raise RuntimeError("bounded_polish_wait_timeout_checkpoint_saved") from None
 
 
 def input_from_raw(task, raw, metadata, glossary):
