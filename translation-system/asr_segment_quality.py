@@ -12,6 +12,8 @@ RATE = 16000
 MAX_WINDOWS = 5
 MAX_WINDOW_SECONDS = 90
 MAX_TOTAL_SECONDS = 150
+CPU_RECOVERY_MAX_WINDOWS = 8
+CPU_RECOVERY_MAX_TOTAL_SECONDS = 240
 MAX_FRACTION = .15
 VERSION = "local-segment-v1"
 
@@ -46,7 +48,7 @@ def diagnose(rows):
     return issues
 
 
-def _plan(rows, duration, issues, compact=False):
+def _plan(rows, duration, issues, compact=False, *, max_windows=MAX_WINDOWS, max_total_seconds=MAX_TOTAL_SECONDS):
     if not issues:
         return []
     groups = []
@@ -96,14 +98,14 @@ def _plan(rows, duration, issues, compact=False):
             raise RuntimeError("local_repair_window_not_bounded")
         windows.append((l,r,a,b))
     seconds=sum(b-a for _,_,a,b in windows)/RATE
-    if len(windows)>MAX_WINDOWS or seconds>min(MAX_TOTAL_SECONDS,duration*MAX_FRACTION):
+    if len(windows)>max_windows or seconds>min(max_total_seconds,duration*MAX_FRACTION):
         raise RuntimeError("local_repair_not_bounded")
     return windows
 
 
 def plan(rows, duration, issues):
     """Prefer complete neighboring context; compact only if that exceeds the
-    unchanged bounds. Every suspect cue is still re-decoded from its audio;
+    original preferred bounds. A bounded CPU-only multi-window fallback is available. Every suspect cue is still re-decoded from its audio;
     adjacent independent repairs need not be merged into an oversized window.
     """
     try:
@@ -111,7 +113,18 @@ def plan(rows, duration, issues):
     except RuntimeError as exc:
         if str(exc) not in ("local_repair_window_not_bounded","local_repair_not_bounded"):
             raise
-        return _plan(rows,duration,issues,compact=True)
+        try:
+            return _plan(rows,duration,issues,compact=True)
+        except RuntimeError as compact_exc:
+            if str(compact_exc)!="local_repair_not_bounded":
+                raise
+            # Multiple independent short anomalies can exceed the preferred
+            # budget despite remaining a small fraction of the actual audio.
+            # This repair function uses only the pinned CPU model. Do not
+            # expand single-window or final acceptance limits.
+            return _plan(rows,duration,issues,compact=True,
+                         max_windows=CPU_RECOVERY_MAX_WINDOWS,
+                         max_total_seconds=CPU_RECOVERY_MAX_TOTAL_SECONDS)
 
 
 def decode_window(audio, model, prompt, a, b):

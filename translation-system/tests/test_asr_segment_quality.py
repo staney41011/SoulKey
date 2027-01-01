@@ -109,6 +109,28 @@ class TestLocalRepair(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"not_bounded"):
             plan(rows,1500,diagnose(rows))
 
+    def test_multiple_disjoint_cpu_windows_remain_bounded(self):
+        def rows_for(n):
+            result=[]
+            for i in range(n):
+                start=60*i
+                token=chr(65+i)*70
+                result.extend([
+                    {"id":3*i,"start":start,"end":start+.4,"text":token},
+                    {"id":3*i+1,"start":start+.4,"end":start+30,"text":token},
+                    {"id":3*i+2,"start":start+30,"end":start+60,"text":str(i)*70}])
+            return result
+        rows=rows_for(7)
+        issues=diagnose(rows)
+        win=plan(rows,1825,issues)
+        self.assertEqual(len(win),7)
+        self.assertEqual(sum(b-a for _,_,a,b in win)/RATE,210)
+        self.assertTrue(all(any(l<=i<=r for l,r,_,_ in win) for x in issues for i in x["indices"]))
+        with self.assertRaisesRegex(RuntimeError,"not_bounded"):
+            plan(rows_for(9),1825,diagnose(rows_for(9)))
+        with self.assertRaisesRegex(RuntimeError,"not_bounded"):
+            plan(rows,1200,issues)
+
     def test_no_anomaly_no_model_call(self):
         rows,proof=fixture()
         rows=[rows[0],rows[-1]]
