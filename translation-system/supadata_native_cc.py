@@ -68,6 +68,21 @@ def validate_rows(rows,duration):
             "covered_seconds":round(covered,3),"max_gap_seconds":round(max_gap,3),
             "duration_seconds":duration,"characters":chars}
 
+def validate_prefetch_rows(rows):
+    """Intrinsic checks only: source duration/Chinese overlap is deferred."""
+    if not isinstance(rows,list) or not rows or len(rows)>50000:
+        raise NativeCCError("missing_timestamped_native_caption")
+    last=-1
+    for row in rows:
+        if not isinstance(row,dict):
+            raise NativeCCError("invalid_caption_row")
+        start,end=_number(row.get("start")),_number(row.get("end"))
+        if not 0<=start<end<=14403 or start<last or not isinstance(row.get("text"),str) or not row["text"].strip():
+            raise NativeCCError("invalid_caption_timeline_or_text")
+        last=start
+    return {"segment_count":len(rows),"duration_verified":False,"alignment_verified":False}
+
+
 def normalize_response(payload,video_id,duration):
     if not isinstance(payload,dict) or not _english(payload.get("lang")):
         raise NativeCCError("english_caption_unavailable")
@@ -81,7 +96,7 @@ def normalize_response(payload,video_id,duration):
         start=_number(item.get("offset"))/1000
         end=start+_number(item.get("duration"))/1000
         rows.append({"start":round(start,3),"end":round(end,3),"text":item.get("text")})
-    qa=validate_rows(rows,duration)
+    qa=validate_prefetch_rows(rows) if duration is None else validate_rows(rows,duration)
     return {"source":"supadata_native_youtube_cc","model":"youtube-native-caption",
             "language":"en","youtube_language":payload["lang"],"video_id":video_id,
             "duration":duration,"segment_count":len(rows),"segments":rows,
@@ -117,7 +132,7 @@ def _get_json(endpoint,params,api_key=None,open_request=None):
 
 def fetch_native_english(url,duration,api_key=None,open_request=None):
     vid=canonical_video_id(url)
-    if not 60<=_number(duration)<=14400:
+    if duration is not None and not 60<=_number(duration)<=14400:
         raise NativeCCError("verified_duration_required")
     payload=_get_json(ENDPOINT,{"url":"https://www.youtube.com/watch?v="+vid,
         "lang":"en","text":"false","mode":"native"},api_key,open_request)
@@ -126,7 +141,7 @@ def fetch_native_english(url,duration,api_key=None,open_request=None):
 def fetch_youtube_english(url, duration, *, client=None):
     """Use a listed English track only. Never request YouTube translation."""
     vid = canonical_video_id(url)
-    if not 60 <= _number(duration) <= 14400:
+    if duration is not None and not 60 <= _number(duration) <= 14400:
         raise NativeCCError("verified_duration_required")
     try:
         if client is None:
@@ -143,7 +158,7 @@ def fetch_youtube_english(url, duration, *, client=None):
             rows = [{"start": round(_number(c.start), 3),
                      "end": round(c.start + _number(c.duration), 3),
                      "text": c.text.strip()} for c in data if c.text.strip()]
-            qa = validate_rows(rows, duration)
+            qa = validate_prefetch_rows(rows) if duration is None else validate_rows(rows, duration)
             return {"source": "youtube_auto_generated" if track.is_generated else "youtube_manual",
                     "model": "youtube-native-caption", "language": "en",
                     "youtube_language": track.language_code, "video_id": vid,

@@ -407,7 +407,7 @@ def main():
         if args.stage == "en" and (runtime.get("task_id") != args.task_id or runtime.get("stage") != "en"):
             raise RuntimeError("中央英文任務識別不符，停止執行")
         if args.stage == "en" and runtime.get("english_source"):
-            expected = "youtube_cc" if args.lang == "cc-refresh" else "zh_translate"
+            expected = "youtube_cc" if args.lang in ("cc-refresh","cc-prefetch") else "zh_translate"
             if expected != runtime["english_source"]:
                 raise RuntimeError("英文來源與中央派工不符，已停止執行")
             os.environ["SOULKEY_ENGLISH_SOURCE"] = expected
@@ -433,7 +433,7 @@ def main():
         os.environ["SOULKEY_FREE_ONLY"] = "1"
         os.environ.pop("GEMINI_API_KEY", None)
         gemini_api_key = ""
-        if args.stage in {"vernacular", "multi", "batch", "sheet_qa"} or (args.stage=="en" and args.lang!="cc-refresh"):
+        if args.stage in {"vernacular", "multi", "batch", "sheet_qa"} or (args.stage=="en" and args.lang not in ("cc-refresh","cc-prefetch")):
             raise RuntimeError("google_ai_api_disabled_use_verified_cc_or_native_pipeline")
 
         nvidia_api_key = str(runtime.get("nvidia_api_key") or "").strip()
@@ -468,6 +468,13 @@ def main():
             "running",
             f"SoulKey Worker 開始執行 {args.stage}",
         )
+
+        if args.stage=="en" and args.lang=="cc-prefetch":
+            if runtime.get("lang")!="cc-prefetch" or runtime.get("english_source")!="youtube_cc":
+                raise RuntimeError("central_prefetch_authorization_changed")
+            run([sys.executable,str(system_dir/"cc_runner.py"),"--task-id",args.task_id,"--prefetch-only"])
+            report(args.bridge_url,args.runtime_nonce,"done","Original English CC cached; Chinese alignment pending")
+            return 0
 
         if not repo.exists():
             run([

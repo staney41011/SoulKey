@@ -34,6 +34,15 @@ class EnglishTrackTest(unittest.TestCase):
         self.zh.translate.assert_not_called()
         self.zh.fetch.assert_not_called()
 
+    def test_prefetch_is_not_duration_or_alignment_approval(self):
+        data=cc.fetch_youtube_english(self.url,None,client=self.client)
+        self.assertIsNone(data["duration"])
+        self.assertFalse(data["qa"]["duration_verified"])
+        self.assertFalse(data["qa"]["alignment_verified"])
+        self.assertEqual(data["segment_count"],12)
+        with self.assertRaises(cc.NativeCCError):
+            cc.validate_rows(data["segments"],240)
+
     def test_manual_first(self):
         manual = Mock(language_code="en", video_id="abcdefghijk", is_generated=False)
         manual.fetch.return_value = self.en.fetch.return_value

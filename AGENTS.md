@@ -48,6 +48,10 @@ The owner explicitly requires: **Never stop at a GitHub commit when changing App
 - Studio lives under `studio/`.
 - Do not expose GitHub tokens, Google OAuth tokens, API keys, or `clasp` credentials.
 
+## English CC prefetch standard (2027-01-01 owner approved)
+- New registered P268+ courses selecting native YouTube English CC dispatch an independent lightweight native-only CC prefetch alongside Chinese ASR. The prefetch is a private, course UID and exact playback/CC-video-bound raw source file, not the canonical aligned CC, English draft, or Final. It does not require Chinese approval; it performs intrinsic timestamp/text checks only and uses the existing enabled native provider path, never AI translation.
+- After approved Chinese source is available, the existing English alignment stage reuses the exact matching prefetch and requires verified original duration, temporal overlap, native track provenance and read-back before committing canonical youtube.en.json. No source changes, generated translations, early English Final, or overwrite of existing human drafts. A failed prefetch stays visibly stopped for explicit retry or user-selected source, not an automatic translation fallback. Chinese processing must continue independently.
+
 ## ASR local repair planning follow-up (2027-01-01)
 - Preserve the existing 5-window / 150-second / 15% / 90-second limits. If including both neighboring cues would exceed a limit, choose minimal whole-cue windows, with the shortest relevant context for density anomalies and all implicated repeat cues. Independent adjacent windows need not be merged. Numerical-only diagnosis precedes planning; final density/repetition, word-loss and waveform coverage checks are unchanged. Fail closed if even compact windows exceed bounds or the candidate fails. The saved raw checkpoint avoids a full re-decode.
 

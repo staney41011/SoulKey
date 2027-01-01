@@ -4,6 +4,56 @@ import tempfile
 from pathlib import Path
 from supadata_native_cc import canonical_video_id,fetch_native_english,fetch_video_duration,validate_rows,NativeCCError
 
+def prefetch_name(task,cc_url):
+    return "youtube.en.prefetch."+canonical_video_id(task["youtube_url"])+"."+canonical_video_id(cc_url)+".json"
+
+
+def verify_prefetch(task,cc_url,record):
+    from supadata_native_cc import validate_prefetch_rows
+    if (not isinstance(record,dict) or record.get("prefetch_only") is not True or
+        record.get("mode")!="native" or record.get("language")!="en" or
+        record.get("course_uid")!=task.get("course_uid") or
+        record.get("playback_video_id")!=canonical_video_id(task["youtube_url"]) or
+        record.get("video_id")!=canonical_video_id(cc_url) or record.get("duration") is not None):
+        raise NativeCCError("prefetch_source_identity_mismatch")
+    validate_prefetch_rows(record.get("segments"))
+    return record
+
+
+def prefetch_native_cc(drive,task,folders,authorize,cc_url,fetch_track=None):
+    from google_io import find_file
+    from source_revision import _read_json
+    from authorized_audio_asr import create_once
+    from supadata_native_cc import fetch_youtube_english
+    def protect():
+        authorize()
+        if any(find_file(drive,folders["translation"],n) for n in
+               ("en.final.json","en.review.draft.json","en.review.edits.json","en.json","en.translation_checkpoint.json")):
+            raise NativeCCError("existing_english_manuscript_protected")
+        if find_file(drive,folders["source"],"youtube.en.json"):
+            raise NativeCCError("existing_aligned_cc_protected")
+    protect()
+    name=prefetch_name(task,cc_url)
+    with tempfile.TemporaryDirectory(prefix="soulkey-cc-prefetch-") as tmp:
+        work=Path(tmp)
+        existing=_read_json(drive,folders["source"],name,work)
+        if existing is not None:
+            return verify_prefetch(task,cc_url,existing)
+        record=(fetch_track or fetch_youtube_english)(cc_url,None)
+        record.update(prefetch_only=True,course_uid=task["course_uid"],
+                      playback_video_id=canonical_video_id(task["youtube_url"]))
+        verify_prefetch(task,cc_url,record)
+        protect()
+        path=work/name
+        path.write_text(json.dumps(record,ensure_ascii=False),encoding="utf8")
+        create_once(drive,folders["source"],path,name)
+        with tempfile.TemporaryDirectory(prefix="soulkey-cc-prefetch-readback-") as verify:
+            saved=_read_json(drive,folders["source"],name,Path(verify))
+        if saved!=record:
+            raise NativeCCError("caption_prefetch_readback_failed")
+        return saved
+
+
 def prepare_native_cc(drive,sheets,task,folders,authorize,*,cc_url=None,fetch_track=None):
     from google_io import find_file,download_drive_file
     from source_revision import _read_json
@@ -64,7 +114,13 @@ def prepare_native_cc(drive,sheets,task,folders,authorize,*,cc_url=None,fetch_tr
                 cc_duration=fetch_video_duration(cc_url)
                 if abs(cc_duration-float(duration))>3:
                     raise NativeCCError("registered_cc_duration_mismatch")
-            payload=(fetch_track or fetch_native_english)(cc_url,cc_duration)
+            prefetched=_read_json(drive,source,prefetch_name(task,cc_url),work)
+            if prefetched is not None:
+                payload=dict(verify_prefetch(task,cc_url,prefetched))
+                payload.pop("prefetch_only")
+                payload["duration"]=cc_duration
+            else:
+                payload=(fetch_track or fetch_native_english)(cc_url,cc_duration)
             qa=validate_rows(payload["segments"],duration)
             payload["qa"]=qa
             payload["playback_video_id"]=vid

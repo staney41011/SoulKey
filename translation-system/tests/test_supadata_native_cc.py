@@ -183,7 +183,7 @@ class ProductionRoutingTests(unittest.TestCase):
         workflow=(root/".github/workflows/kaggle_web_job.yml").read_text(encoding="utf8")
         for line in workflow.splitlines():
             if "SOULKEY_SUPADATA_ENABLED:" in line or "SUPADATA_API_KEY:" in line:
-                self.assertIn("inputs.stage == 'en' && inputs.lang == 'cc-refresh'",line)
+                self.assertIn("inputs.stage == 'en' && (inputs.lang == 'cc-refresh' || inputs.lang == 'cc-prefetch')",line)
                 self.assertIn("vars.SOULKEY_SUPADATA_ENABLED == 'true'",line)
                 self.assertNotIn("P265",line)
         self.assertIn("SOULKEY_SUPADATA_ENABLED:",workflow)

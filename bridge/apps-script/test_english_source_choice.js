@@ -86,4 +86,23 @@ ctx.upsertTasks_([course(2)]);
 assert.equal(rows[2][26],"");
 assert.equal(rows[2][9],"完成");
 assert.equal(calls.length,2);
+// A valid new CC course can cache original captions before Chinese Final.
+const pCourse={id:"P999-L03",period:999,lesson:"第3堂",url:"https://youtu.be/abcdefghijk"};
+ctx.SpreadsheetApp.openById=()=>({getSheetByName:()=>({getDataRange:()=>({getDisplayValues:()=>[
+  ["課程唯一編號","設定時堂次","原始YouTube影片ID","CC字幕來源網址"]
+]})})});
+ctx.readJsonFile_=()=>null;
+ctx.upsertTasks_([pCourse]);
+const pre=ctx.dispatchWorkflowIdempotently_("test",pCourse.id,"en","cc-prefetch","","test");
+assert.ok(pre.ok,JSON.stringify(pre));
+assert.equal(calls.at(-1).lang,"cc-prefetch");
+assert.equal(jobs.get(pre.nonce).cc_identity.cc_url,"https://youtu.be/abcdefghijk");
+assert.equal(ctx.dispatchWorkflowIdempotently_("test",pCourse.id,"en","cc-refresh","","test").ok,false);
+assert.equal(ctx.dispatchWorkflowIdempotently_("test",pCourse.id,"en","cc-prefetch","","test").ok,false);
+jobs.get(pre.nonce).activated_at="now";
+assert.ok(ctx.workerReport_(pre.nonce,"done","cached only").ok);
+assert.equal(status[pCourse.id].stages["cc-prefetch"].status,"done");
+assert.equal(status[pCourse.id].stages.en,undefined);
+assert.equal(ctx.dispatchWorkflowIdempotently_("test",pCourse.id,"en","cc-refresh","","test").ok,false,
+  "alignment still requires Chinese Final");
 console.log("PASS English choice, CC pause, explicit switch, existing manuscripts and duplicate protection");

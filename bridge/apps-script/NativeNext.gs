@@ -1264,6 +1264,10 @@ function skAutoEnglishLane_(t,props){
       props.setProperty(chineseReviewCacheRevisionKey_(t.id,"FINAL"),zh.finalized_at);
     }
   }
+  if(t.english_source==="youtube_cc"){
+    const pref=((readLatestStatuses_([t.id])[t.id]||{}).stages||{})["cc-prefetch"];
+    if(pref&&["queued","running","error"].includes(pref.status))return null;
+  }
   return {task:t.id,key:key,sha:sha,attempts:prev.sha===sha?Number(prev.attempts||0):0};
 }
 // A timed-out Modal invocation has a committed checkpoint. Only that

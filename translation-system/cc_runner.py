@@ -131,6 +131,7 @@ def main():
         help="English 定稿頁專用：抓完 CC 後同步更新中文 review cache 的 source_en",
     )
     parser.add_argument("--transcript-only", action="store_true")
+    parser.add_argument("--prefetch-only", action="store_true")
     args = parser.parse_args()
 
     drive, sheets = build_google_services()
@@ -143,7 +144,7 @@ def main():
         raise RuntimeError("任務缺少 YouTube URL")
 
     strict_cc = os.getenv("SOULKEY_ENGLISH_SOURCE") == "youtube_cc"
-    if args.refresh_english_review and (strict_cc or os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true"):
+    if (args.refresh_english_review or args.prefetch_only) and (strict_cc or os.getenv("SOULKEY_SUPADATA_ENABLED","false").lower()=="true"):
         from supadata_cc_handoff import prepare_native_cc
         from supadata_native_cc import fetch_youtube_english
         from cc_source_registry import resolve_cc_source
@@ -161,19 +162,30 @@ def main():
             if len(matching)!=1 or len(matching[0])<21:
                 raise RuntimeError("central_caption_task_not_unique")
             row=matching[0]
-            if (str(row[4]).strip()!=task["youtube_url"] or str(row[8]).strip()!="完成" or
+            if (str(row[4]).strip()!=task["youtube_url"] or (not args.prefetch_only and str(row[8]).strip()!="完成") or
                     str(row[9]).strip()=="完成" or str(row[20]).strip()!=task["course_uid"] or digits(row[1])!=task["period"] or
                     str(row[2]).strip()!=task["lesson"]):
                 raise RuntimeError("central_caption_source_or_approval_changed")
+            if args.prefetch_only and (fresh.get("lang")!="cc-prefetch" or
+                    len(row)<27 or str(row[26]).strip()!="youtube_cc" or
+                    fresh.get("cc_identity")!={"course_uid":task["course_uid"],"url":task["youtube_url"],"cc_url":cc_url}):
+                raise RuntimeError("central_prefetch_identity_changed")
             if resolve_cc_source(sheets,task)!=cc_url:
                 raise RuntimeError("central_cc_registration_changed")
         folders=resolve_lesson_folders(drive,sheets,task["period"],task["lesson"])
+        if args.prefetch_only:
+            from supadata_cc_handoff import prefetch_native_cc
+            result=prefetch_native_cc(drive,task,folders,authorize,cc_url)
+            print("[CC PREFETCH VERIFIED] segments="+str(len(result["segments"]))+"; alignment pending",flush=True)
+            return 0
         qa,matched,total=prepare_native_cc(drive,sheets,task,folders,authorize,cc_url=cc_url,
             fetch_track=fetch_youtube_english if strict_cc else None)
         # English review reads the verified Drive youtube.en.json directly.
         print("[YOUTUBE NATIVE CC] "+json.dumps(qa)+" aligned="+str(matched)+"/"+str(total),flush=True)
         return 0
 
+    if args.prefetch_only:
+        raise RuntimeError("native_cc_prefetch_requires_selected_source")
     run_id = new_run_id(args.task_id, "cc")
     mark_running(
         args.task_id,

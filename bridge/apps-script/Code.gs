@@ -162,9 +162,16 @@ function doPost(e) {
         return json_(soulkeyRepairP265L04_(mode==="apply"));
       }
       if(nativeSheetsAction){
+        if(nativeSheetsAction==="cc_prefetch"){
+          const id=String(e.parameter.native_sheets_task||"").trim();
+          if(!/^P268-L(01|03|04)$/.test(id))return json_({ok:false,reason:"outside_incident_scope"});
+          const r=skAutoCcPrefetch_([id],true);
+          return json_({ok:r.ok,stage:"native_sheets",mode:"cc_prefetch",reason:r.results[0]&&r.results[0].reason||"",result:r});
+        }
         if(nativeSheetsAction==="zh_pending"){
           const task=String((e&&e.parameter&&e.parameter.native_sheets_task)||"").trim();
           const result=soulkeyPendingChineseRequest_(task);
+          if(!task){try{skAutoCcPrefetch_(null,false);}catch(err){Logger.log("[AUTO-CC] "+String(err).slice(0,100));}}
           return json_({ok:result.ok,stage:"native_sheets",mode:"zh_pending",reason:result.reason||"",result:result});
         }
         if(["status","install","tick","qa_tick","qa_repair_p262","qa_editorial_finalize_p262","p262_progress","share_status","delivery_status","delivery_batch","delivery_index","repair_p262_l02","zh_recovery_status","zh_recovery","gemini_video_probe","zh_audio_recovery","zh_audio_recovery_status","zh_audio_recovery_retire_unstarted"].indexOf(nativeSheetsAction)<0)
@@ -949,6 +956,10 @@ function doPost(e) {
       }
 
       const saved = upsertTasks_(items);
+      let autoCc={ok:false,results:[]};
+      try{autoCc=skAutoCcPrefetch_(saved.filter(x=>x.created).map(x=>x.id),false);}
+      catch(e){Logger.log("[AUTO-CC] pending "+String(e).slice(0,100));}
+
       // Registering a brand-new lesson also starts its Chinese source stage.
       // upsertTasks_ has released the Sheets lock before this dispatch.
       // Failed starts remain queued for the authenticated 20-minute retry.
@@ -969,7 +980,7 @@ function doPost(e) {
         type: "tasks_saved",
         ok: true,
         tasks: saved,
-        auto_zh: autoZh
+        auto_zh: autoZh,auto_cc: autoCc
       });
     }
 
@@ -1465,7 +1476,7 @@ function getRuntimeJob_(nonce) {
 
 function activateRuntimeJob_(nonce) {
   const current = getRuntimeJob_(nonce);
-  if (!current || (current.activated_at && current.stage!=="zh")) return current;
+  if (!current || (current.activated_at && current.stage!=="zh" && current.lang!=="cc-prefetch")) return current;
 
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -1474,7 +1485,7 @@ function activateRuntimeJob_(nonce) {
     if (!job) return null;
     const props=PropertiesService.getScriptProperties();
     let leaseKey="",lease=null;
-    if(job.stage==="zh"){
+    if(job.stage==="zh"||job.lang==="cc-prefetch"){
       leaseKey=dispatchLeaseKey_(job.task_id,job.stage,job.lang||"",job.langs||"");
       try{lease=JSON.parse(props.getProperty(leaseKey)||"null");}catch(_){}
       // Old queued Kaggle versions must never receive credentials after a
@@ -1513,7 +1524,9 @@ function workerRuntime_(nonce) {
     ok: true,
     task_id: job.task_id,
     stage: job.stage,
-    english_source: job.stage==="en" ? (job.lang==="cc-refresh"?"youtube_cc":"zh_translate") : "",
+    english_source: job.stage==="en" ? (["cc-refresh","cc-prefetch"].includes(job.lang)?"youtube_cc":"zh_translate") : "",
+    lang:job.lang||"",
+    cc_identity:job.lang==="cc-prefetch"?job.cc_identity:null,
     google_access_token: ScriptApp.getOAuthToken(),
     gemini_api_key: String(props.getProperty("GEMINI_API_KEY") || ""),
     nvidia_api_key: String(props.getProperty("NVIDIA_API_KEY") || ""),
@@ -1920,6 +1933,7 @@ function soulkeyAutoAudioReconcile_() {
 function workerReport_(nonce, status, message) {
   const job = getRuntimeJob_(nonce);
   if(job&&job.stage==="zh")return soulkeyChineseReport_(nonce,status,message);
+  if(job&&job.stage==="en"&&job.lang==="cc-prefetch")return skCcPrefetchReport_(nonce,status,message);
   if (!job) {
     return {
       ok: false,
@@ -3702,6 +3716,77 @@ function resumeP259VerifiedWork_() {
 
 // Called with the dispatch lock held. No browser parameter, old script or retry
 // may silently change the source chosen at registration.
+// Native CC acquisition is independent of Chinese recognition. A prefetched
+// source file is not a review cache or an approved English transcript.
+function skCcPrefetchRoute_(taskId) {
+  const rows=readTasks_().filter(t=>t.id===taskId);
+  if(rows.length!==1)return {ok:false,error:"caption_task_not_unique"};
+  const t=rows[0],uid=String(t.course_uid||""),vid=soulkeyDriveSourceVideoId_(t.url);
+  if(Number(t.period)<268||!uid||!vid||t.schedule_status!=="已排定"||
+      t.english_source!=="youtube_cc"||t.en==="完成")return {ok:false,error:"caption_source_not_eligible"};
+  const sheet=SpreadsheetApp.openById(CONTROL_SHEET_ID).getSheetByName("CC字幕來源");
+  if(!sheet)return {ok:false,error:"caption_registry_missing"};
+  const vv=sheet.getDataRange().getDisplayValues(),headers=["課程唯一編號","設定時堂次","原始YouTube影片ID","CC字幕來源網址"];
+  if(!vv.length||headers.some((h,i)=>vv[0][i]!==h))return {ok:false,error:"caption_registry_schema_invalid"};
+  const hits=vv.slice(1).filter(r=>String(r[0]||"").trim()===uid);
+  if(hits.length>1)return {ok:false,error:"duplicate_cc_source"};
+  const row=hits[0],stored=row?String(row[3]||"").trim():"";
+  if(stored&&String(row[2]||"").trim()!==vid)return {ok:false,error:"caption_source_changed"};
+  const cc=soulkeyCcSourceCanonical_(stored||("https://youtu.be/"+vid));
+  const f=lessonFolders_(taskId),name="youtube.en.prefetch."+vid+"."+cc.slice(-11)+".json";
+  if(skAutoEnglishProtected_(f)||cachedFileId_(f.translation,"en.translation_checkpoint.json"))
+    return {ok:false,error:"existing_english_manuscript_protected"};
+  if(cachedFileId_(f.source,name))return {ok:true,already:true};
+  const props=PropertiesService.getScriptProperties();
+  for(const tag of ["","cc-refresh","cc-prefetch"]){
+    const raw=props.getProperty(dispatchLeaseKey_(taskId,"en",tag,""));
+    if(raw&&getRuntimeJob_(JSON.parse(raw).nonce))return {ok:false,error:"caption_worker_active"};
+  }
+  if(soulkeyHasActiveEnglish_(taskId))return {ok:false,error:"english_worker_active"};
+  return {ok:true,identity:{course_uid:uid,url:t.url,cc_url:cc}};
+}
+function skCcPrefetchReport_(nonce,status,message){
+  const lock=LockService.getScriptLock();lock.waitLock(30000);
+  try {
+    const job=getRuntimeJob_(nonce),state=String(status||"").toLowerCase();
+    if(!job||job.lang!=="cc-prefetch"||job.stage!=="en"||!["running","done","error"].includes(state))
+      return {ok:false,error:"invalid_caption_report"};
+    const props=PropertiesService.getScriptProperties(),key=dispatchLeaseKey_(job.task_id,"en",job.lang,"");
+    const lease=JSON.parse(props.getProperty(key)||"null");
+    if(!lease||lease.nonce!==nonce)return {ok:false,error:"superseded_caption_job"};
+    if(state!=="error"&&!job.activated_at)return {ok:false,error:"worker_not_activated"};
+    appendExecutionStatus_(job.task_id,"cc-prefetch",state,"web-"+nonce.slice(0,12),
+      state==="done"?100:state==="running"?1:"",message||"",
+      state==="running"?nowText_():"",state==="running"?"":nowText_(),
+      state==="error"?"caption_prefetch_failed":"",state==="error"?message||"":"","","");
+    if(state!=="running"){props.deleteProperty("JOB_"+nonce);releaseDispatchLease_(job,nonce);}
+    return {ok:true,task_id:job.task_id,stage:"cc-prefetch",status:state};
+  }finally{lock.releaseLock();}
+}
+function skAutoCcPrefetch_(taskIds,explicit){
+  const props=PropertiesService.getScriptProperties(),prefix="SOULKEY_CC_PREFETCH_PENDING_V1_";
+  const ids=(Array.isArray(taskIds)?taskIds:Object.keys(props.getProperties()).filter(k=>k.startsWith(prefix)).map(k=>k.slice(prefix.length))).slice(0,12);
+  const rows=readTasks_(),token=String(props.getProperty("GITHUB_TOKEN")||"").trim(),results=[];
+  if(!token)return {ok:false,reason:"github_token_missing",results:[]};
+  for(const id of ids){
+    const task=rows.find(t=>t.id===id),key=prefix+id;
+    if(!task||task.english_source!=="youtube_cc"){props.deleteProperty(key);continue;}
+    if(!explicit){
+      const marker=props.getProperty(key);
+      if(!marker)continue;
+      if(JSON.parse(marker).url!==task.url){props.deleteProperty(key);continue;}
+    }
+    const d=dispatchWorkflowIdempotently_(token,id,"en","cc-prefetch","","");
+    if(d.ok||["existing_english_manuscript_protected","caption_source_not_eligible"].includes(d.error)){
+      props.deleteProperty(key);
+    }
+    if(d.ok&&!d.duplicate&&!d.already)appendExecutionStatus_(id,"cc-prefetch","queued",
+      String(d.workflow_run_id||d.nonce||""),0,"Original English CC prefetch; alignment pending","","","","","","");
+    results.push({task_id:id,ok:!!d.ok,reason:d.error|| (d.already?"already_prefetched":d.duplicate?"already_running":"prefetch_dispatched"),workflow_run_id:d.workflow_run_id||""});
+  }
+  return {ok:results.every(r=>r.ok),results:results};
+}
+
 function skEnglishRoute_(taskId, lang, request, automatic) {
   const matches=readTasks_().filter(t=>t.id===taskId);
   const fail=message=>({ok:false,error:"english_source_conflict",message:message});
@@ -3723,7 +3808,7 @@ function skEnglishRoute_(taskId, lang, request, automatic) {
     return fail("請先確認是否變更英文來源。");
   // A newly submitted job may not have reported a status yet.
   const props=PropertiesService.getScriptProperties();
-  for(const tag of ["","cc-refresh"]){
+  for(const tag of ["","cc-refresh","cc-prefetch"]){
     const raw=props.getProperty(dispatchLeaseKey_(taskId,"en",tag,""));
     if(raw && getRuntimeJob_(JSON.parse(raw).nonce))
       return fail("本堂英文工作已送出，請等待完成後再操作。");
@@ -3769,8 +3854,13 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
         skAutoEnglishProtected_(f)||soulkeyHasActiveEnglish_(taskId))
         return {ok:false,error:"english_source_or_status_changed"};
     }
-    let englishSource="";
-    if(stage==="en"){
+    let englishSource="",prefetchIdentity=null;
+    if(stage==="en"&&lang==="cc-prefetch"){
+      const route=skCcPrefetchRoute_(taskId);
+      if(!route.ok)return route;
+      if(route.already)return {ok:true,already:true,duplicate:true};
+      prefetchIdentity=route.identity;englishSource="youtube_cc";langs="";
+    }else if(stage==="en"){
       const route=skEnglishRoute_(taskId,lang,sourceRequest,!!autoEnglishSha);
       if(!route.ok)return route;
       englishSource=route.source;
@@ -3789,8 +3879,8 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
     if (prior) {
       try {
         const lease = JSON.parse(prior);
-          const oldJob=stage==="zh"?getRuntimeJob_(lease.nonce):null;
-          if ((stage==="zh"&&oldJob) || Number(lease.expires_at_ms || 0) > Date.now()) {
+          const oldJob=(stage==="zh"||lang==="cc-prefetch")?getRuntimeJob_(lease.nonce):null;
+          if (oldJob || Number(lease.expires_at_ms || 0) > Date.now()) {
             return {ok: true, duplicate: true};
           }
       } catch (_) {}
@@ -3798,6 +3888,10 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
     }
 
     const nonce = createRuntimeJob_(taskId, stage, lang, langs);
+    if(prefetchIdentity){
+      const job=getRuntimeJob_(nonce);job.cc_identity=prefetchIdentity;
+      properties.setProperty("JOB_"+nonce,JSON.stringify(job));
+    }
     const dispatch = dispatchWorkflow_(
       githubToken, WORKFLOW_WEB_JOB,
       {
@@ -3809,14 +3903,14 @@ function dispatchWorkflowIdempotently_(githubToken, taskId, stage, lang, langs, 
     );
     if (!dispatch.ok) {
       properties.deleteProperty("JOB_" + nonce);
-      if(englishSource==="youtube_cc"){
+      if(englishSource==="youtube_cc"&&lang!=="cc-prefetch"){
         dispatch.message="無法送出英文 CC 擷取，已暫停。請到英文校稿重試或選擇來源。";
         appendExecutionStatus_(taskId,"en","error","cc-dispatch-"+Date.now(),"",
           dispatch.message,"",nowText_(),"cc_dispatch_failed",dispatch.message,"","");
       }
       return dispatch;
     }
-    const expiresAtMs = Date.now() + (stage==="zh"?RUNTIME_TTL_MS:DISPATCH_DEDUP_TTL_MS);
+    const expiresAtMs = Date.now() + (stage==="zh"||lang==="cc-prefetch"?RUNTIME_TTL_MS:DISPATCH_DEDUP_TTL_MS);
     properties.setProperty(key, JSON.stringify({
       nonce: nonce,
       expires_at_ms: expiresAtMs,
@@ -4309,6 +4403,8 @@ function upsertTasks_(items) {
         "SOULKEY_AUTO_ZH_PENDING_V1_" + id,
         JSON.stringify({url:url,created_at:new Date().toISOString()})
       );
+      if(Number(period)>=268&&row[TASK_COL.english_source]==="youtube_cc")
+        PropertiesService.getScriptProperties().setProperty("SOULKEY_CC_PREFETCH_PENDING_V1_"+id,JSON.stringify({url:url}));
     }
     saved.push({
       id: id,
