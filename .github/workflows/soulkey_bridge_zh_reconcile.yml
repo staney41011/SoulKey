@@ -10,7 +10,7 @@ on:
         type: string
         default: ''
       retry_p268_l01_local_repair:
-        description: Explicitly resume the existing unreviewed P268-L01 ASR after local QA deployment
+        description: Explicitly resume one existing unreviewed P268 incident lesson after local QA deployment
         type: boolean
         required: false
         default: false
@@ -45,7 +45,7 @@ jobs:
           fi
           RESULT="$RUNNER_TEMP/soulkey-zh-reconcile.json"
           if [[ "$RETRY_LOCAL" == true ]]; then
-            [[ "$TASK_ID" == P268-L01 ]] || { echo "::error::Local repair is restricted to the approved P268-L01 incident"; exit 1; }
+            [[ "$TASK_ID" =~ ^P268-L(01|03|04)$ ]] || { echo "::error::Local repair is restricted to registered P268 incident lessons 01,03,04"; exit 1; }
             curl -fsSL --max-time 120 -o "$RESULT" --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=zh_audio_recovery_status" --data-urlencode "native_sheets_task=$TASK_ID" "$BRIDGE_URL"
             python -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d.get("result") or {}; print(json.dumps({"ok":d.get("ok"),"reason":r.get("reason")})); sys.exit(0 if d.get("ok") and r.get("reason")=="ready_for_dispatch" else 1)' "$RESULT"
             curl -fsSL --max-time 120 -o "$RESULT" --data-urlencode "action=audio_reconcile" --data-urlencode "audio_key=$AUDIO_KEY" --data-urlencode "native_sheets_action=zh_audio_recovery" --data-urlencode "native_sheets_task=$TASK_ID" "$BRIDGE_URL"

@@ -48,6 +48,9 @@ The owner explicitly requires: **Never stop at a GitHub commit when changing App
 - Studio lives under `studio/`.
 - Do not expose GitHub tokens, Google OAuth tokens, API keys, or `clasp` credentials.
 
+## ASR local repair planning follow-up (2027-01-01)
+- Preserve the existing 5-window / 150-second / 15% / 90-second limits. If including both neighboring cues would exceed a limit, choose minimal whole-cue windows, with the shortest relevant context for density anomalies and all implicated repeat cues. Independent adjacent windows need not be merged. Numerical-only diagnosis precedes planning; final density/repetition, word-loss and waveform coverage checks are unchanged. Fail closed if even compact windows exceed bounds or the candidate fails. The saved raw checkpoint avoids a full re-decode.
+
 ## Explicit Chinese Final to English (2026-12-26)
 - When the owner explicitly selects Chinese-to-English, use the existing Apps Script LanguageApp native translation service (not the disabled Gemini/Google AI Studio API). Keep the exact Chinese Final revision and course identity, preserve manually emptied rows, and checkpoint only the English draft. Never overwrite Chinese, CC, or human English files. Do not infer a Chinese path from CC failure. An English draft is not English Final; human review remains required.
 

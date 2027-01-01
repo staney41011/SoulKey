@@ -83,7 +83,32 @@ class TestLocalRepair(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"waveform_mismatch"):
             repair(rows,DURATION,proof,WrongAudio(),Model(),"",q)
         with self.assertRaisesRegex(RuntimeError,"not_bounded"):
-            plan(rows,300,diagnose(rows))
+            plan(rows,180,diagnose(rows))
+    def test_compact_preserves_all_suspects_and_bounds(self):
+        rows=[
+            {"id":0,"start":0,"end":45,"text":"A"*90},
+            {"id":1,"start":45,"end":75,"text":"B"*70},
+            {"id":2,"start":75,"end":75.4,"text":"B"*45+"C"*54},
+            {"id":3,"start":75.4,"end":140.4,"text":"D"*90},
+            {"id":4,"start":140.4,"end":170.4,"text":"E"*90}]
+        issues=diagnose(rows)
+        windows=plan(rows,900,issues)
+        self.assertEqual(windows,[(1,2,45*RATE,round(75.4*RATE))])
+        self.assertTrue(all(any(l<=i<=r for l,r,_,_ in windows)
+                            for x in issues for i in x["indices"]))
+
+    def test_compact_keeps_independent_adjacent_windows_separate(self):
+        rows=[{"id":i,"start":i*30,"end":(i+1)*30,"text":c*80}
+              for i,c in enumerate("AABB")]
+        windows=plan(rows,1000,diagnose(rows))
+        self.assertEqual(windows,[(0,1,0,60*RATE),(2,3,60*RATE,120*RATE)])
+
+    def test_compact_refuses_overbound_required_repeats(self):
+        rows=[{"id":i,"start":i*30,"end":(i+1)*30,"text":"A"*80}
+              for i in range(6)]
+        with self.assertRaisesRegex(RuntimeError,"not_bounded"):
+            plan(rows,1500,diagnose(rows))
+
     def test_no_anomaly_no_model_call(self):
         rows,proof=fixture()
         rows=[rows[0],rows[-1]]

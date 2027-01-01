@@ -46,7 +46,7 @@ def diagnose(rows):
     return issues
 
 
-def plan(rows, duration, issues):
+def _plan(rows, duration, issues, compact=False):
     if not issues:
         return []
     groups = []
@@ -55,14 +55,30 @@ def plan(rows, duration, issues):
         # A short misaligned cue may actually describe either adjacent
         # interval. Include full neighboring cues, not fabricated boundaries.
         if issue["kind"] == "implausible_density":
+            neighbors = []
             if left and float(rows[left]["start"])-float(rows[left-1]["end"]) <= 2:
-                left -= 1
+                neighbors.append((left-1,right))
             if right+1<len(rows) and float(rows[right+1]["start"])-float(rows[right]["end"]) <= 2:
-                right += 1
+                neighbors.append((left,right+1))
+            if compact:
+                # A density defect needs context. Prefer a neighbor already
+                # implicated by a repeat, otherwise the shortest real cue.
+                implicated = {i for x in issues for i in x["indices"]}
+                feasible = [w for w in neighbors if
+                    float(rows[w[1]]["end"])-float(rows[w[0]]["start"]) <= MAX_WINDOW_SECONDS]
+                if feasible:
+                    left,right = min(feasible, key=lambda w: (
+                        sum(i not in implicated for i in range(w[0],w[1]+1)),
+                        float(rows[w[1]]["end"])-float(rows[w[0]]["start"])))
+                elif neighbors:
+                    raise RuntimeError("local_repair_window_not_bounded")
+            elif neighbors:
+                left=min(w[0] for w in neighbors)
+                right=max(w[1] for w in neighbors)
         groups.append((left,right))
     merged=[]
     for l,r in sorted(groups):
-        if merged and l <= merged[-1][1]+1:
+        if merged and l <= merged[-1][1]+(0 if compact else 1):
             merged[-1]=(merged[-1][0],max(r,merged[-1][1]))
         else:
             merged.append((l,r))
@@ -83,6 +99,19 @@ def plan(rows, duration, issues):
     if len(windows)>MAX_WINDOWS or seconds>min(MAX_TOTAL_SECONDS,duration*MAX_FRACTION):
         raise RuntimeError("local_repair_not_bounded")
     return windows
+
+
+def plan(rows, duration, issues):
+    """Prefer complete neighboring context; compact only if that exceeds the
+    unchanged bounds. Every suspect cue is still re-decoded from its audio;
+    adjacent independent repairs need not be merged into an oversized window.
+    """
+    try:
+        return _plan(rows,duration,issues)
+    except RuntimeError as exc:
+        if str(exc) not in ("local_repair_window_not_bounded","local_repair_not_bounded"):
+            raise
+        return _plan(rows,duration,issues,compact=True)
 
 
 def decode_window(audio, model, prompt, a, b):
@@ -122,6 +151,7 @@ def repair(rows, duration, proof, audio, model, prompt, previous_quality):
         return rows,previous_quality
     if not proof or int(proof["sample_count"])!=len(audio):
         raise RuntimeError("local_repair_waveform_mismatch")
+    print("[ASR LOCAL REPAIR DIAGNOSIS] "+json.dumps(issues,ensure_ascii=False),flush=True)
     windows=plan(rows,duration,issues)
     print("[ASR LOCAL REPAIR] "+json.dumps({"issues":issues,"windows":[[a,b] for _,_,a,b in windows]},ensure_ascii=False),flush=True)
     canonical=[{"start":float(x["start"]),"end":float(x["end"]),"text":x["text"]} for x in rows]
