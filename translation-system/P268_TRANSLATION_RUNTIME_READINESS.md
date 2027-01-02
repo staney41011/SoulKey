@@ -8,16 +8,31 @@ P267 and other periods keep the existing route. Edge TTS stays untouched.
 - Verify current active registered period is 268, with actual course/language list.
 - Verify production account/model price/remaining quota against the actual
   authorized NVIDIA service (do not infer this from key entitlement).
-- Script Properties: SOULKEY_NVIDIA_P268_BILLING_V1 must contain a fresh verified
-  account-specific record: period "P268", entitlement "production_verified",
-  nonsecret evidence_ref, checked_at_ms, valid_until_ms (verification <24h old),
-  remaining_microusd, owner_authorized_microusd, models keyed by exact model ID
-  each with input_microusd_per_token, output_microusd_per_token, context_tokens.
-  The worker will not dispatch absent this bounded record. Reserve is the
-  conservative input UTF-8 bytes plus margin and exact max output tokens,
-  accumulated in SOULKEY_NVIDIA_P268_LEDGER_V1, never refunded automatically.
-  Account usage and pricing must be checked before enabling; the declared
-  design ceiling is US$6, not implied or unlimited spend permission.
+- Owner-confirmed standing production permission for the exact P268 NVIDIA
+  route is retained independently of the billing record (2026-12-27 confirmed;
+  2027-01-02 owner explicitly requested no repeated API qualification).
+  SOULKEY_NVIDIA_P268_ENTITLEMENT_STATE may be set to a non-confirmed state
+  for an actual revocation/credential change. It is not permission for unbounded charges.
+- SOULKEY_NVIDIA_P268_BILLING_V1 must contain verified account-specific
+  provider evidence: period "P268", nonsecret evidence_ref, checked_at_ms,
+  remaining_microusd, owner_authorized_microusd, and models keyed by exact
+  model ID with input_microusd_per_token, output_microusd_per_token,
+  context_tokens. V2 adds schema: 2, the exact production endpoint, and
+  pricing_evidence_ref. Legacy production_verified billing records retain
+  their original valid_until_ms. The verification timestamp no longer creates
+  an artificial 24-hour expiry; use the provider plan's actual validity end.
+  For a genuinely non-expiring provider plan, V2 can use valid_until_ms: null,
+  validity: "until_provider_change", and provider_bound_cap_verified: true
+  only with evidence of a provider-enforced bounded exposure. Do not invent
+  pricing, credit balance, expiry, or a verified provider cap.
+  Explicit auth/payment denial invalidates that billing evidence; HTTP 429
+  is separately recorded as rate or quota, not assumed to mean exhausted
+  balance. Missing evidence does not require repeating API model tests.
+  Reserved input UTF-8 bytes plus margin and exact max output tokens
+  accumulate in SOULKEY_NVIDIA_P268_LEDGER_V1 and are never refunded
+  automatically. A queued job binds the verified plan and reserved total;
+  if either changes before claim, stop for reconciliation without a provider call. Keep actual account pricing and spend authorization
+  separate; US$6 is a design ceiling, not implied unlimited spend permission.
 - Signed native_sheets_action=nvidia_p268_enable, native_sheets_task=P268.
   Current mode defaults to pending; enable only after the current-period
   billing gate succeeds. A claim is consumed before calling the provider.
@@ -65,3 +80,7 @@ endpoint, model IDs, pricing and balance. Previous P267 extra-charge approval
 and temporary QA bypass were period-specific, not carried forward. No new
 runtime change, provider call, or P267 data change was made in this evidence
 review.
+
+The workflow SoulKey P268 NVIDIA read-only readiness uses the existing signed
+status action and reports only non-secret readiness flags. It never calls the
+model provider, changes a switch, or transfers lesson content.

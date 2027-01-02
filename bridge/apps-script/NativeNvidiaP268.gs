@@ -7,6 +7,37 @@ const SK_NV_P268_MODE="SOULKEY_NVIDIA_P268_MODE";
 const SK_NV_P268_BILLING="SOULKEY_NVIDIA_P268_BILLING_V1";
 const SK_NV_P268_LEDGER="SOULKEY_NVIDIA_P268_LEDGER_V1";
 const SK_NV_P268_JOB="SOULKEY_NVIDIA_P268_JOB_V1";
+// Owner confirmed this exact production route on 2026-12-27 and requested
+// persistent entitlement on 2027-01-02. This is not proof of a price or balance.
+const SK_NV_P268_ENDPOINT="https://integrate.api.nvidia.com/v1/chat/completions";
+const SK_NV_P268_OWNER_ENTITLEMENT="SOULKEY_NVIDIA_P268_ENTITLEMENT_STATE";
+const SK_NV_P268_INVALID_BILLING="SOULKEY_NVIDIA_P268_INVALID_BILLING_V1";
+function skNvP268EntitlementReady_(props){
+  const state=props.getProperty(SK_NV_P268_OWNER_ENTITLEMENT);
+  return !state||state==="owner_confirmed";
+}
+function skNvP268BillingEvidence_(props,now){
+  if(!skNvP268EntitlementReady_(props))return {reason:"owner_entitlement_attention"};
+  const b=skNvP268Read_(props,SK_NV_P268_BILLING);
+  if(!b||b.period!=="P268"||typeof b.evidence_ref!=="string"||!b.evidence_ref.trim())
+    return {reason:"account_billing_evidence_missing"};
+  // Legacy evidence remains valid for its actual stated expiry. New evidence
+  // binds pricing/account proof to the exact existing NVIDIA endpoint.
+  const v2=b.schema===2;
+  if(v2?(b.endpoint!==SK_NV_P268_ENDPOINT||typeof b.pricing_evidence_ref!=="string"||!b.pricing_evidence_ref.trim()):
+    b.entitlement!=="production_verified")return {reason:"account_plan_unverified"};
+  if(!Number.isFinite(b.checked_at_ms)||b.checked_at_ms<0||b.checked_at_ms>now)
+    return {reason:"account_evidence_time_invalid"};
+  // Never expire an otherwise valid plan simply because it is older than 24h.
+  // A genuinely non-expiring plan is acceptable only with provider-verified
+  // bounded exposure; otherwise require the real provider validity end.
+  const indefinite=v2&&b.valid_until_ms===null&&b.validity==="until_provider_change"&&b.provider_bound_cap_verified===true;
+  if(!indefinite&&(!Number.isFinite(b.valid_until_ms)||b.valid_until_ms<=now||b.valid_until_ms<=b.checked_at_ms))
+    return {reason:"account_plan_expired_or_unverified"};
+  const invalid=skNvP268Read_(props,SK_NV_P268_INVALID_BILLING);
+  if(invalid&&invalid.evidence_ref===b.evidence_ref)return {reason:"provider_account_attention"};
+  return {billing:b,reason:"verified"};
+}
 const SK_NV_P268_MODEL={es:"nvidia/nemotron-3.5-super-vl-120b-a12b",th:"nvidia/nemotron-3.5-super-vl-120b-a12b",id:"qwen/qwen4-35b-a3b",vi:"qwen/qwen4-35b-a3b",km:"qwen/qwen4-35b-a3b"};
 const SK_NV_P268_CAP={es:10000,th:14000,id:10000,vi:12000,km:4096};
 function skNvP268Read_(props,k){try{return JSON.parse(props.getProperty(k)||"null");}catch(_){return null;}}
@@ -17,19 +48,26 @@ function skNvP268Identity_(source,lang){
   const terms=skNQLaneTerms_(source,lang,skNQTerms_());
   return {revision_key:soulkeyNextSha_(JSON.stringify({task:source.task,source:source.source_file_id,segments:source.segments,lang:lang,model:SK_NV_P268_MODEL[lang],terms:terms})),terms:terms,terms_hash:soulkeyNextSha_(JSON.stringify(terms))};
 }
+function skNvP268PlanIdentity_(b,lang){
+  const rate=b.models&&b.models[SK_NV_P268_MODEL[lang]];
+  return soulkeyNextSha_(JSON.stringify({period:b.period,evidence_ref:b.evidence_ref,
+    endpoint:b.endpoint||SK_NV_P268_ENDPOINT,pricing_evidence_ref:b.pricing_evidence_ref||b.evidence_ref,
+    validity:b.validity||"",valid_until_ms:b.valid_until_ms,provider_bound_cap_verified:b.provider_bound_cap_verified===true,
+    remaining_microusd:b.remaining_microusd,owner_authorized_microusd:b.owner_authorized_microusd,
+    model:SK_NV_P268_MODEL[lang],rate:rate||null}));
+}
 function skNvP268Billing_(props,lang,inputBytes,outputTokens,now){
-  const b=skNvP268Read_(props,SK_NV_P268_BILLING);
+  const b=skNvP268BillingEvidence_(props,now).billing;
   const l=skNvP268Read_(props,SK_NV_P268_LEDGER)||{period:"P268",reserved_microusd:0};
-  if(!b||b.period!=="P268"||b.entitlement!=="production_verified"||!b.evidence_ref||
-     !Number.isFinite(b.valid_until_ms)||b.valid_until_ms<=now||b.checked_at_ms>now||
-     now-b.checked_at_ms>24*3600000||l.period!=="P268")return null;
+  if(!b||l.period!=="P268"||!Number.isFinite(inputBytes)||inputBytes<0||
+      !Number.isFinite(outputTokens)||outputTokens<0)return null;
   const r=b.models&&b.models[SK_NV_P268_MODEL[lang]];
   // Bytes + margin conservatively bound tokenizer input; output capped on wire.
   if(!r||![r.input_microusd_per_token,r.output_microusd_per_token,b.remaining_microusd,b.owner_authorized_microusd,l.reserved_microusd].every(x=>Number.isFinite(x)&&x>=0)||
       !Number.isFinite(r.context_tokens)||inputBytes+outputTokens>r.context_tokens)return null;
   const reserve=Math.ceil(inputBytes*r.input_microusd_per_token+outputTokens*r.output_microusd_per_token);
   if(reserve+l.reserved_microusd>Math.min(6000000,b.remaining_microusd,b.owner_authorized_microusd))return null;
-  return {reserve:reserve,total:reserve+l.reserved_microusd};
+  return {reserve:reserve,total:reserve+l.reserved_microusd,plan_identity:skNvP268PlanIdentity_(b,lang)};
 }
 function skNvP268ItemValid_(source,text,lang){
   if(typeof text!=="string"||!text.trim()||text.length>12000)return false;
@@ -103,11 +141,12 @@ function skNvP268Tick_(sources,rows,tab,focusLang){
         items:batch.map(s=>({id:s.id,source:s.text})),context:context,max_tokens:SK_NV_P268_CAP[lang],billing_reserved:true};
       const bytes=Utilities.newBlob(JSON.stringify(request)).getBytes().length+4096;
       const billing=skNvP268Billing_(props,lang,bytes,request.max_tokens,now);
-      if(!billing)return {ok:false,reason:"nvidia_p268_billing_evidence_or_reserve_missing"};
+      if(!billing)return {ok:false,reason:"nvidia_p268_billing_evidence_or_reserve_missing",
+        detail:skNvP268BillingEvidence_(props,now).billing?"model_price_context_or_reserved_budget":skNvP268BillingEvidence_(props,now).reason};
       const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
       if(!token)return {ok:false,reason:"nvidia_p268_dispatch_token_missing"};
       const j={job_id:request.job_id,task:source.task,lang:lang,folder_id:source.folder.getId(),revision_key:identity.revision_key,
-        expires_ms:now+25*60000,claimed:false};
+        expires_ms:now+25*60000,claimed:false,billing_plan_identity:billing.plan_identity,reserved_total:billing.total};
       writeTextFile_(source.folder,"nvidia.p268.request."+lang+".json",JSON.stringify(request),"application/json");
       props.setProperty(SK_NV_P268_LEDGER,JSON.stringify({period:"P268",reserved_microusd:billing.total}));
       props.setProperty(SK_NV_P268_JOB,JSON.stringify(j));
@@ -126,7 +165,15 @@ function skNvP268Worker_(action,p){
   let wake=false;
   try{
     const j=skNvP268Read_(props,SK_NV_P268_JOB);
-    if(action==="nvidia_p268_status")return {ok:true,mode:skNvP268Mode_(props),active:skNvP268IsActive_(props),job:j?{task:j.task,lang:j.lang,claimed:j.claimed,expires_ms:j.expires_ms}:null};
+    if(action==="nvidia_p268_status"){
+      const plan=skNvP268BillingEvidence_(props,Date.now());
+      const ready=Object.keys(SK_NV_P268_MODEL).every(lang=>skNvP268Billing_(props,lang,4096,SK_NV_P268_CAP[lang],Date.now()));
+      return {ok:true,mode:skNvP268Mode_(props),active:skNvP268IsActive_(props),
+        owner_entitlement_confirmed:skNvP268EntitlementReady_(props),billing_ready:ready,
+        billing_reason:plan.billing?(ready?"verified":"model_price_context_or_reserved_budget"):plan.reason,
+        semantic_qa_enabled:skModalQAReady_(),
+        job:j?{task:j.task,lang:j.lang,claimed:j.claimed,expires_ms:j.expires_ms}:null};
+    }
     if(action==="nvidia_p268_enable"){
       if(String(p.native_sheets_task)!=="P268"||!skNvP268IsActive_(props)||j||
         !Object.keys(SK_NV_P268_MODEL).every(lang=>skNvP268Billing_(props,lang,4096,SK_NV_P268_CAP[lang],Date.now())))
@@ -149,13 +196,27 @@ function skNvP268Worker_(action,p){
     if(!request||request.job_id!==j.job_id||identity.revision_key!==j.revision_key||request.terms_hash!==identity.terms_hash||request.model!==SK_NV_P268_MODEL[j.lang]||request.revision_key!==j.revision_key)return {ok:false,reason:"request_not_current"};
     if(action==="nvidia_p268_claim"){
       if(j.claimed)return {ok:false,reason:"already_claimed_no_duplicate_provider_call"};
+      const plan=skNvP268BillingEvidence_(props,Date.now());
+      if(!plan.billing)return {ok:false,reason:plan.reason};
+      const ledger=skNvP268Read_(props,SK_NV_P268_LEDGER);
+      if(j.billing_plan_identity!==skNvP268PlanIdentity_(plan.billing,j.lang)||!ledger||ledger.period!=="P268"||
+          !Number.isFinite(j.reserved_total)||ledger.reserved_microusd!==j.reserved_total||
+          j.reserved_total>Math.min(6000000,plan.billing.remaining_microusd,plan.billing.owner_authorized_microusd))
+        return {ok:false,reason:"billing_plan_or_reservation_changed"};
       j.claimed=true;props.setProperty(SK_NV_P268_JOB,JSON.stringify(j));return {ok:true,request:request};
     }
     if(!j.claimed)return {ok:false,reason:"not_claimed"};
     const old=readJsonFile_(source.folder,skNvP268StateName_(j.lang))||{revision_key:j.revision_key,terms_hash:identity.terms_hash,model:request.model,items:{},receipts:[]};
     if(old.revision_key!==j.revision_key)return {ok:false,reason:"stale_state"};
     if(action==="nvidia_p268_fail"){
-      old.state="blocked";old.receipts.push({job_id:j.job_id,state:"provider_failed"});
+      const category=["provider_auth_denied","provider_payment_required","provider_rate_or_quota"].includes(p.error)?p.error:"provider_or_response_failure";
+      old.state="blocked";old.receipts.push({job_id:j.job_id,state:"provider_failed",category:category});
+      // Only a real auth/payment rejection invalidates the stored plan.
+      // HTTP 429 may be throttling, not exhausted credits; keep it distinct.
+      if(category==="provider_auth_denied"||category==="provider_payment_required"){
+        const plan=skNvP268Read_(props,SK_NV_P268_BILLING);
+        if(plan&&plan.evidence_ref)props.setProperty(SK_NV_P268_INVALID_BILLING,JSON.stringify({evidence_ref:plan.evidence_ref,reason:category}));
+      }
     }else if(action==="nvidia_p268_submit"){
       const result=JSON.parse(String(p.result||""));
       if(["job_id","task_id","language","model","revision_key","terms_hash"].some(k=>result[k]!==request[k])||!Array.isArray(result.items))return {ok:false,reason:"result_identity"};

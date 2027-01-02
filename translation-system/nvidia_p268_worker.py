@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import urllib.request
+import urllib.error
 from modal_qa_worker import bridge
 
 MODELS = {"es":"nvidia/nemotron-3.5-super-vl-120b-a12b","th":"nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -83,15 +84,21 @@ def main():
         req=validate(bridge("nvidia_p268_claim",job)["request"])
     except Exception:
         print("P268 claim rejected");return 1
+    phase="provider"
     try:
         rows=stream(req)
+        phase="receipt"
         result={k:req[k] for k in ("job_id","task_id","language","model","revision_key","terms_hash")}
         result["items"]=rows
         bridge("nvidia_p268_submit",job,result=result)
         print("P268 receipt accepted");return 0
-    except Exception:
-        try:bridge("nvidia_p268_fail",job,error="provider_or_response_failure")
+    except Exception as exc:
+        status=exc.code if phase=="provider" and isinstance(exc,urllib.error.HTTPError) else None
+        category=("provider_auth_denied" if status in (401,403) else
+                  "provider_payment_required" if status==402 else
+                  "provider_rate_or_quota" if status==429 else "provider_or_response_failure")
+        try:bridge("nvidia_p268_fail",job,error=category)
         except Exception:pass
-        print("P268 worker stopped; no automatic provider retry")
+        print("P268 worker stopped; no automatic provider retry:",category)
         return 1
 if __name__=="__main__":sys.exit(main())

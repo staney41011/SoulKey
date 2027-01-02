@@ -1,0 +1,29 @@
+name: SoulKey P268 NVIDIA read-only readiness
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      BRIDGE_AUTH: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+    steps:
+      - name: Read only the signed readiness flags
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request, urllib.parse
+          url="https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec"
+          key=os.environ.get("BRIDGE_AUTH","")
+          if not key: raise SystemExit("READINESS_AUTH_UNAVAILABLE")
+          body=urllib.parse.urlencode({"action":"audio_reconcile","native_sheets_action":"nvidia_p268_status","native_sheets_task":"P268","audio_key":key}).encode()
+          req=urllib.request.Request(url,data=body,method="POST")
+          with urllib.request.urlopen(req,timeout=60) as r:
+              data=json.load(r)
+          fields=("mode","active","owner_entitlement_confirmed","billing_ready","billing_reason","semantic_qa_enabled")
+          if not data.get("ok") or not all(k in data for k in fields):
+              raise SystemExit("READINESS_RESPONSE_NOT_VERIFIED")
+          print("P268_READINESS",json.dumps({k:data[k] for k in fields},sort_keys=True))
+          PY
