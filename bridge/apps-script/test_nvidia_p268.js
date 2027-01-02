@@ -1,7 +1,9 @@
 const fs=require("fs"),vm=require("vm"),assert=require("assert"),crypto=require("crypto");
 const props={},files={},rows=[],calls=[];
+const fixtureNow=Date.parse("2027-01-02T20:00:00+08:00");
+class FixtureDate extends Date {static now(){return fixtureNow;}}
 const p={getProperty:k=>props[k]||null,setProperty:(k,v)=>props[k]=v,deleteProperty:k=>delete props[k]};
-const c=vm.createContext({console,PropertiesService:{getScriptProperties:()=>p},LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
+const c=vm.createContext({console,Date:FixtureDate,PropertiesService:{getScriptProperties:()=>p},LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock:()=>{}})},
  Utilities:{DigestAlgorithm:{SHA_256:"sha"},Charset:{UTF_8:"utf"},computeDigest:(a,v)=>[...crypto.createHash("sha256").update(String(v)).digest()],newBlob:v=>({getBytes:()=>Buffer.from(v)}),getUuid:()=>crypto.randomUUID()},
  readJsonFile_:(folder,name)=>files[name]?JSON.parse(files[name]):null,writeTextFile_:(folder,name,value)=>files[name]=value,
  dispatchWorkflow_:(token,w,inputs)=>{calls.push(inputs);return {ok:true}},
@@ -16,7 +18,7 @@ c.soulkeyNextSources_=()=>[src];
 assert.equal(c.skNvP268Tick_([src],rows,{},null).reason,"nvidia_p268_not_enabled");
 props.SOULKEY_ACTIVE_PRODUCTION_PERIOD="268";props.SOULKEY_NVIDIA_P268_MODE="enabled";props.GITHUB_TOKEN="mock";
 assert.equal(c.skNvP268Tick_([src],rows,{},null).reason,"nvidia_p268_billing_evidence_or_reserve_missing");
-const now=Date.now();
+const now=fixtureNow;
 props.SOULKEY_NVIDIA_P268_BILLING_V1=JSON.stringify({period:"P268",entitlement:"production_verified",evidence_ref:"synthetic fixture",valid_until_ms:now+3600000,checked_at_ms:now,remaining_microusd:6000000,owner_authorized_microusd:6000000,models:{"nvidia/nemotron-3.5-super-vl-120b-a12b":{input_microusd_per_token:1,output_microusd_per_token:1,context_tokens:100000}}});
 // Old but still-valid account evidence must not expire on a daily timer.
 const baseline=JSON.parse(props.SOULKEY_NVIDIA_P268_BILLING_V1);
@@ -60,4 +62,30 @@ assert.equal(repair.items.length,1);assert.equal(repair.items[0].id,2);assert.eq
 assert.equal(c.skNvP268ItemValid_("Hello everyone","hola 世界","es"),false);
 assert.equal(c.skNvP268DateNormalize_("January 19, 2026","19 มกราคม พ.ศ. 2569","th").target,"DATE");
 assert.equal(c.skNvP268DateNormalize_("January 19, 2026","19 มกราคม พ.ศ. 2570","th").target,"19 มกราคม พ.ศ. 2570");
+// The new route is never implicit. Only the signed exact owner scope can
+// use request bounds in place of missing monetary evidence.
+delete props.SOULKEY_NVIDIA_P268_BILLING_V1;
+delete props.SOULKEY_NVIDIA_P268_JOB_V1;
+delete files["nvidia.p268.es.json"];
+assert.equal(c.skNvP268RequestReserve_(p,"P268-L01","es",4096,10000,now),null);
+assert.equal(c.skNvP268Worker_("nvidia_p268_enable",{native_sheets_task:"P268"}).ok,false);
+assert.equal(c.skNvP268Worker_("nvidia_p268_enable",{native_sheets_task:"P268",owner_scope:"P268-2027-01-02-owner-bounded"}).ok,true);
+assert.equal(c.skNvP268RequestReserve_(p,"P268-L02","es",4096,10000,now),null);
+assert.equal(c.skNvP268RequestReserve_(p,"P268-L01","es",4096,10000,Date.parse("2027-01-04T00:00:00+08:00")),null);
+props.SOULKEY_NVIDIA_P268_REQUEST_LEDGER_V1=JSON.stringify({scope:"P268-2027-01-02-owner-bounded",calls:80,input_bytes:0,output_tokens:0,lanes:{}});
+assert.equal(c.skNvP268RequestReserve_(p,"P268-L01","es",4096,10000,now),null);
+delete props.SOULKEY_NVIDIA_P268_REQUEST_LEDGER_V1;
+const n=calls.length;
+assert.equal(c.skNvP268Tick_([src],rows,{},null).reason,"nvidia_p268_dispatched");
+assert.equal(calls.length,n+1);
+const scopeJob=calls[n].job_id;
+const scopedReq=c.skNvP268Worker_("nvidia_p268_claim",{job_id:scopeJob});
+assert.equal(scopedReq.ok,true);
+assert.equal(scopedReq.request.reservation_kind,"owner_bounded_requests");
+assert.equal(scopedReq.request.billing_reserved,false);
+assert.equal(scopedReq.request.request_reserved,true);
+assert.equal(c.skNvP268Worker_("nvidia_p268_claim",{job_id:scopeJob}).ok,false);
+assert.equal(c.skNvP268Worker_("nvidia_p268_fail",{job_id:scopeJob,error:"provider_rate_or_quota"}).state,"blocked");
+assert.equal(c.skNvP268ScopeReady_(p,now),false);
+assert.equal(JSON.parse(props.SOULKEY_NVIDIA_P268_REQUEST_LEDGER_V1).calls,1);
 console.log("PASS P268 pending/period/billing/claim/partial/recovery/calendar safeguards");

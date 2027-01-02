@@ -22,7 +22,7 @@ jobs:
           req=urllib.request.Request(url,data=body,method="POST")
           with urllib.request.urlopen(req,timeout=60) as r:
               data=json.load(r)
-          fields=("mode","active","owner_entitlement_confirmed","billing_ready","billing_reason","semantic_qa_enabled")
+          fields=("mode","active","owner_entitlement_confirmed","billing_ready","billing_reason","semantic_qa_enabled","owner_request_scope_ready","request_scope_stopped","request_calls_reserved")
           if not data.get("ok") or not all(k in data for k in fields):
               raise SystemExit("READINESS_RESPONSE_NOT_VERIFIED")
           print("P268_READINESS",json.dumps({k:data[k] for k in fields},sort_keys=True))

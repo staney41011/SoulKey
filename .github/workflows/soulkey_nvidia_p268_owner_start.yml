@@ -1,0 +1,37 @@
+name: SoulKey P268 owner-authorized bounded NVIDIA start
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: soulkey-p268-owner-start
+  cancel-in-progress: false
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      BRIDGE_AUTH: ${{ secrets.SOULKEY_AUDIO_RECONCILE_KEY }}
+    steps:
+      - name: Enable exact owner-authorized P268 scope
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request, urllib.parse
+          url="https://script.google.com/macros/s/AKfycbyyMjEUqDdhsXWwCWKRTjpyhzdrdXnKhJYZIyiQ-QblOR_nhUdxtv9tqujw5VHkbyZ3/exec"
+          key=os.environ.get("BRIDGE_AUTH","")
+          if not key: raise SystemExit("AUTH_UNAVAILABLE")
+          def call(action,**extra):
+              body=urllib.parse.urlencode({"action":"audio_reconcile","native_sheets_action":action,"native_sheets_task":"P268","audio_key":key,**extra}).encode()
+              with urllib.request.urlopen(urllib.request.Request(url,data=body,method="POST"),timeout=90) as r:
+                  return json.load(r)
+          state=call("nvidia_p268_status")
+          if not state.get("ok") or not state.get("active") or not state.get("owner_entitlement_confirmed") or not state.get("semantic_qa_enabled") or state.get("job"):
+              raise SystemExit("P268_NOT_READY_OR_ACTIVE_JOB")
+          if state.get("owner_request_scope_ready") and state.get("mode")=="enabled":
+              print("P268_OWNER_SCOPE_ALREADY_ENABLED"); raise SystemExit(0)
+          result=call("nvidia_p268_enable",owner_scope="P268-2027-01-02-owner-bounded")
+          if not result.get("ok") or result.get("reservation_mode")!="owner_bounded_requests":
+              raise SystemExit("P268_OWNER_SCOPE_ENABLE_REJECTED")
+          print("P268_OWNER_SCOPE_ENABLED")
+          PY

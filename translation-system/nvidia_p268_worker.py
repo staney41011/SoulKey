@@ -20,7 +20,10 @@ def validate(req):
         or lang not in MODELS or req.get("model")!=MODELS[lang]
         or not re.fullmatch(r"[0-9a-f]{64}",req.get("revision_key",""))
         or not re.fullmatch(r"[0-9a-f]{64}",req.get("terms_hash",""))
-        or req.get("max_tokens")!=CAPS[lang] or not req.get("billing_reserved")):
+        or req.get("max_tokens")!=CAPS[lang] or not (
+            req.get("billing_reserved") is True or
+            (req.get("reservation_kind")=="owner_bounded_requests" and req.get("request_reserved") is True
+             and req.get("billing_reserved") is False and req.get("task_id") in {"P268-L01","P268-L03","P268-L04"}))):
         raise ValueError("invalid_job")
     items=req["items"]
     if not 0<len(items)<= (8 if lang=="km" or req.get("strategy")=="repair" else 1000):

@@ -84,3 +84,13 @@ review.
 The workflow SoulKey P268 NVIDIA read-only readiness uses the existing signed
 status action and reports only non-secret readiness flags. It never calls the
 model provider, changes a switch, or transfers lesson content.
+
+## Owner-authorized request-bounded temporary P268 start (2027-01-02)
+The owner explicitly instructed use of NVIDIA despite the missing account
+billing evidence. Signed start uses a separate, exact three-lesson request
+ledger (80 calls, 3 MB input bytes, 900k max output tokens, 12 calls/lane),
+expires 2027-01-04 00:00 Taipei, and stops on provider failures. It never
+claims a monetary reserve or a known price. The request worker requires
+this exact reservation kind and source scope. No broader authorization,
+formal approval bypass, or added Modal spending. Actual verified account
+pricing, if later available, uses the separate normal monetary guard.

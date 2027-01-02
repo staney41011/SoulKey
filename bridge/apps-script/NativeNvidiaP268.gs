@@ -12,6 +12,40 @@ const SK_NV_P268_JOB="SOULKEY_NVIDIA_P268_JOB_V1";
 const SK_NV_P268_ENDPOINT="https://integrate.api.nvidia.com/v1/chat/completions";
 const SK_NV_P268_OWNER_ENTITLEMENT="SOULKEY_NVIDIA_P268_ENTITLEMENT_STATE";
 const SK_NV_P268_INVALID_BILLING="SOULKEY_NVIDIA_P268_INVALID_BILLING_V1";
+// Owner explicitly authorized running the existing NVIDIA production API for
+// these three lessons despite missing account pricing (2027-01-02 Taiwan).
+// This narrow, expiring request budget is NOT a verified dollar cap.
+const SK_NV_P268_REQUEST_SCOPE="SOULKEY_NVIDIA_P268_OWNER_REQUEST_SCOPE_V1";
+const SK_NV_P268_REQUEST_LEDGER="SOULKEY_NVIDIA_P268_REQUEST_LEDGER_V1";
+const SK_NV_P268_REQUEST_STOP="SOULKEY_NVIDIA_P268_REQUEST_STOP_V1";
+const SK_NV_P268_SCOPE_ID="P268-2027-01-02-owner-bounded";
+const SK_NV_P268_SCOPE_TASKS=["P268-L01","P268-L03","P268-L04"];
+const SK_NV_P268_SCOPE_UNTIL=Date.parse("2027-01-04T00:00:00+08:00");
+const SK_NV_P268_REQUEST_LIMITS={calls:80,input_bytes:3000000,output_tokens:900000,per_lane:12};
+function skNvP268ScopeReady_(props,now){
+  return skNvP268EntitlementReady_(props)&&skNvP268IsActive_(props)&&
+    now<SK_NV_P268_SCOPE_UNTIL&&props.getProperty(SK_NV_P268_REQUEST_SCOPE)===SK_NV_P268_SCOPE_ID&&
+    !props.getProperty(SK_NV_P268_REQUEST_STOP)&&
+    skNvP268BillingEvidence_(props,now).reason==="account_billing_evidence_missing";
+}
+function skNvP268RequestReserve_(props,task,lang,bytes,tokens,now){
+  if(!skNvP268ScopeReady_(props,now)||!SK_NV_P268_SCOPE_TASKS.includes(task)||
+      !SK_NV_P268_MODEL[lang]||!Number.isInteger(bytes)||bytes<=0||tokens!==SK_NV_P268_CAP[lang])return null;
+  const lane=task+":"+lang;
+  const raw=props.getProperty(SK_NV_P268_REQUEST_LEDGER);
+  const previous=skNvP268Read_(props,SK_NV_P268_REQUEST_LEDGER);
+  if(raw&&!previous)return null;
+  const old=previous||{scope:SK_NV_P268_SCOPE_ID,calls:0,input_bytes:0,output_tokens:0,lanes:{}};
+  if(old.scope!==SK_NV_P268_SCOPE_ID||!old.lanes||
+    ![old.calls,old.input_bytes,old.output_tokens,old.lanes[lane]||0].every(x=>Number.isInteger(x)&&x>=0))return null;
+  const next={scope:SK_NV_P268_SCOPE_ID,calls:old.calls+1,input_bytes:old.input_bytes+bytes,
+    output_tokens:old.output_tokens+tokens,lanes:Object.assign({},old.lanes)};
+  next.lanes[lane]=(next.lanes[lane]||0)+1;
+  if(next.calls>SK_NV_P268_REQUEST_LIMITS.calls||next.input_bytes>SK_NV_P268_REQUEST_LIMITS.input_bytes||
+      next.output_tokens>SK_NV_P268_REQUEST_LIMITS.output_tokens||next.lanes[lane]>SK_NV_P268_REQUEST_LIMITS.per_lane)return null;
+  return {kind:"owner_bounded_requests",ledger:next,identity:soulkeyNextSha_(JSON.stringify(next))};
+}
+
 function skNvP268EntitlementReady_(props){
   const state=props.getProperty(SK_NV_P268_OWNER_ENTITLEMENT);
   return !state||state==="owner_confirmed";
@@ -141,14 +175,22 @@ function skNvP268Tick_(sources,rows,tab,focusLang){
         items:batch.map(s=>({id:s.id,source:s.text})),context:context,max_tokens:SK_NV_P268_CAP[lang],billing_reserved:true};
       const bytes=Utilities.newBlob(JSON.stringify(request)).getBytes().length+4096;
       const billing=skNvP268Billing_(props,lang,bytes,request.max_tokens,now);
-      if(!billing)return {ok:false,reason:"nvidia_p268_billing_evidence_or_reserve_missing",
-        detail:skNvP268BillingEvidence_(props,now).billing?"model_price_context_or_reserved_budget":skNvP268BillingEvidence_(props,now).reason};
+      const scoped=billing?null:skNvP268RequestReserve_(props,source.task,lang,bytes,request.max_tokens,now);
+      if(!billing&&!scoped)return {ok:false,reason:"nvidia_p268_billing_evidence_or_reserve_missing",
+        detail:skNvP268BillingEvidence_(props,now).billing?"model_price_context_or_reserved_budget":
+          skNvP268ScopeReady_(props,now)?"owner_request_bounds_exhausted_or_scope_mismatch":skNvP268BillingEvidence_(props,now).reason};
+      request.reservation_kind=scoped?"owner_bounded_requests":"verified_billing";
+      request.billing_reserved=!!billing;
+      request.request_reserved=!!scoped;
       const token=String(props.getProperty("GITHUB_TOKEN")||"").trim();
       if(!token)return {ok:false,reason:"nvidia_p268_dispatch_token_missing"};
       const j={job_id:request.job_id,task:source.task,lang:lang,folder_id:source.folder.getId(),revision_key:identity.revision_key,
-        expires_ms:now+25*60000,claimed:false,billing_plan_identity:billing.plan_identity,reserved_total:billing.total};
+        expires_ms:now+25*60000,claimed:false,reservation_kind:request.reservation_kind};
+      if(scoped){j.request_ledger_identity=scoped.identity;}
+      else{j.billing_plan_identity=billing.plan_identity;j.reserved_total=billing.total;}
       writeTextFile_(source.folder,"nvidia.p268.request."+lang+".json",JSON.stringify(request),"application/json");
-      props.setProperty(SK_NV_P268_LEDGER,JSON.stringify({period:"P268",reserved_microusd:billing.total}));
+      if(scoped)props.setProperty(SK_NV_P268_REQUEST_LEDGER,JSON.stringify(scoped.ledger));
+      else props.setProperty(SK_NV_P268_LEDGER,JSON.stringify({period:"P268",reserved_microusd:billing.total}));
       props.setProperty(SK_NV_P268_JOB,JSON.stringify(j));
       const dispatched=dispatchWorkflow_(token,"soulkey_nvidia_p268.yml",{job_id:j.job_id});
       return {ok:!!dispatched.ok,reason:dispatched.ok?"nvidia_p268_dispatched":"nvidia_p268_dispatch_unconfirmed",task:j.task,lang:lang};
@@ -172,14 +214,24 @@ function skNvP268Worker_(action,p){
         owner_entitlement_confirmed:skNvP268EntitlementReady_(props),billing_ready:ready,
         billing_reason:plan.billing?(ready?"verified":"model_price_context_or_reserved_budget"):plan.reason,
         semantic_qa_enabled:skModalQAReady_(),
+        owner_request_scope_ready:skNvP268ScopeReady_(props,Date.now()),
+        request_scope_stopped:!!props.getProperty(SK_NV_P268_REQUEST_STOP),
+        request_calls_reserved:(skNvP268Read_(props,SK_NV_P268_REQUEST_LEDGER)||{}).calls||0,
         job:j?{task:j.task,lang:j.lang,claimed:j.claimed,expires_ms:j.expires_ms}:null};
     }
     if(action==="nvidia_p268_enable"){
-      if(String(p.native_sheets_task)!=="P268"||!skNvP268IsActive_(props)||j||
-        !Object.keys(SK_NV_P268_MODEL).every(lang=>skNvP268Billing_(props,lang,4096,SK_NV_P268_CAP[lang],Date.now())))
+      if(String(p.native_sheets_task)!=="P268"||!skNvP268IsActive_(props)||j||!skModalQAReady_())
+        return {ok:false,reason:"scope_job_or_semantic_qa_unavailable"};
+      if(p.owner_scope===SK_NV_P268_SCOPE_ID){
+        if(!skNvP268EntitlementReady_(props)||Date.now()>=SK_NV_P268_SCOPE_UNTIL||
+            props.getProperty(SK_NV_P268_REQUEST_STOP)||
+            skNvP268BillingEvidence_(props,Date.now()).reason!=="account_billing_evidence_missing")
+          return {ok:false,reason:"owner_request_scope_not_ready"};
+        props.setProperty(SK_NV_P268_REQUEST_SCOPE,SK_NV_P268_SCOPE_ID);
+      }else if(!Object.keys(SK_NV_P268_MODEL).every(lang=>skNvP268Billing_(props,lang,4096,SK_NV_P268_CAP[lang],Date.now())))
         return {ok:false,reason:"scope_or_unverified_billing"};
       props.setProperty(SK_NV_P268_MODE,"enabled");wake=true;
-      return {ok:true,reason:"nvidia_p268_enabled"};
+      return {ok:true,reason:"nvidia_p268_enabled",reservation_mode:p.owner_scope===SK_NV_P268_SCOPE_ID?"owner_bounded_requests":"verified_billing"};
     }
     if(action==="nvidia_p268_rollback"){
       if(String(p.native_sheets_task)!=="P268"||!skNvP268IsActive_(props)||j)return {ok:false,reason:"scope_or_job_active"};
@@ -196,13 +248,21 @@ function skNvP268Worker_(action,p){
     if(!request||request.job_id!==j.job_id||identity.revision_key!==j.revision_key||request.terms_hash!==identity.terms_hash||request.model!==SK_NV_P268_MODEL[j.lang]||request.revision_key!==j.revision_key)return {ok:false,reason:"request_not_current"};
     if(action==="nvidia_p268_claim"){
       if(j.claimed)return {ok:false,reason:"already_claimed_no_duplicate_provider_call"};
-      const plan=skNvP268BillingEvidence_(props,Date.now());
-      if(!plan.billing)return {ok:false,reason:plan.reason};
-      const ledger=skNvP268Read_(props,SK_NV_P268_LEDGER);
-      if(j.billing_plan_identity!==skNvP268PlanIdentity_(plan.billing,j.lang)||!ledger||ledger.period!=="P268"||
-          !Number.isFinite(j.reserved_total)||ledger.reserved_microusd!==j.reserved_total||
-          j.reserved_total>Math.min(6000000,plan.billing.remaining_microusd,plan.billing.owner_authorized_microusd))
-        return {ok:false,reason:"billing_plan_or_reservation_changed"};
+      if(j.reservation_kind==="owner_bounded_requests"){
+        const ledger=skNvP268Read_(props,SK_NV_P268_REQUEST_LEDGER);
+        if(!skNvP268ScopeReady_(props,Date.now())||!SK_NV_P268_SCOPE_TASKS.includes(j.task)||!ledger||
+            ledger.scope!==SK_NV_P268_SCOPE_ID||j.request_ledger_identity!==soulkeyNextSha_(JSON.stringify(ledger))||
+            request.reservation_kind!=="owner_bounded_requests"||request.request_reserved!==true||request.billing_reserved!==false)
+          return {ok:false,reason:"owner_request_scope_or_reservation_changed"};
+      }else{
+        const plan=skNvP268BillingEvidence_(props,Date.now());
+        if(!plan.billing)return {ok:false,reason:plan.reason};
+        const ledger=skNvP268Read_(props,SK_NV_P268_LEDGER);
+        if(j.billing_plan_identity!==skNvP268PlanIdentity_(plan.billing,j.lang)||!ledger||ledger.period!=="P268"||
+            !Number.isFinite(j.reserved_total)||ledger.reserved_microusd!==j.reserved_total||
+            j.reserved_total>Math.min(6000000,plan.billing.remaining_microusd,plan.billing.owner_authorized_microusd))
+          return {ok:false,reason:"billing_plan_or_reservation_changed"};
+      }
       j.claimed=true;props.setProperty(SK_NV_P268_JOB,JSON.stringify(j));return {ok:true,request:request};
     }
     if(!j.claimed)return {ok:false,reason:"not_claimed"};
@@ -213,6 +273,8 @@ function skNvP268Worker_(action,p){
       old.state="blocked";old.receipts.push({job_id:j.job_id,state:"provider_failed",category:category});
       // Only a real auth/payment rejection invalidates the stored plan.
       // HTTP 429 may be throttling, not exhausted credits; keep it distinct.
+      if(j.reservation_kind==="owner_bounded_requests")
+        props.setProperty(SK_NV_P268_REQUEST_STOP,category);
       if(category==="provider_auth_denied"||category==="provider_payment_required"){
         const plan=skNvP268Read_(props,SK_NV_P268_BILLING);
         if(plan&&plan.evidence_ref)props.setProperty(SK_NV_P268_INVALID_BILLING,JSON.stringify({evidence_ref:plan.evidence_ref,reason:category}));

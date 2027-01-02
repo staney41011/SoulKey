@@ -13,6 +13,12 @@ class TestWorker(unittest.TestCase):
         for k,v in [("period","P267"),("billing_reserved",False),("model","other")]:
             bad=dict(req);bad[k]=v
             with self.assertRaises(ValueError): w.validate(bad)
+    def test_owner_request_bounds(self):
+        req=self.fixture();req.update(billing_reserved=False,reservation_kind="owner_bounded_requests",request_reserved=True)
+        self.assertEqual(w.validate(req),req)
+        for k,v in [("task_id","P268-L02"),("request_reserved",False),("reservation_kind","unknown")]:
+            bad=dict(req);bad[k]=v
+            with self.assertRaises(ValueError):w.validate(bad)
     def test_closed_json_only(self):
         req=self.fixture()
         self.assertEqual(w.parse('[{"id":2,"text":"សួស្តី"}]',req,True)[0]["id"],2)
